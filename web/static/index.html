@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>esadmin</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b7a75'/><path d='M8 11h16M8 16h11M8 21h16' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">
+      <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M8 11h16M8 16h11M8 21h16" stroke="var(--bg)" stroke-width="3" stroke-linecap="round"/></svg>
+      esadmin
+    </a>
+    <label class="cluster-pick">
+      <span class="muted">Cluster</span>
+      <select id="cluster"></select>
+    </label>
+    <span id="cluster-health" class="pill">…</span>
+    <span id="cluster-ro" class="pill pill-ro" hidden>read-only</span>
+    <span class="spacer"></span>
+    <a class="toplink" href="/metrics" target="_blank" rel="noopener">/metrics</a>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="nav">
+      <a data-page="overview" href="#">Overview</a>
+      <a data-page="nodes" href="#">Nodes</a>
+      <a data-page="indices" href="#">Indices</a>
+      <a data-page="mappings" href="#">Mappings</a>
+      <a data-page="shards" href="#">Shards</a>
+      <a data-page="tasks" href="#">Tasks</a>
+      <a data-page="search" href="#">Search</a>
+      <a data-page="console" href="#">REST console</a>
+      <a data-page="snapshots" href="#">Snapshots</a>
+    </nav>
+    <main id="main"></main>
+  </div>
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="modal-title"></h3><button class="icon" data-close aria-label="Close">✕</button></div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot"></div>
+    </div>
+  </div>
+  <div id="toasts" class="toasts"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Demo config pointing at two mock clusters started by `make demo`.
+listen: ":8080"
+tasks:
+  refresh_interval: 10s
+metrics:
+  interval: 10s
+clusters:
+  - name: prod-logs
+    description: Production logging (mock)
+    urls: [http://localhost:9201]
+  - name: staging
+    description: Staging (mock, read-only)
+    urls: [http://localhost:9202]
+    read_only: true

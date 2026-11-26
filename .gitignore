@@ -1,0 +1,37 @@
+# Build output
+/bin/
+/esadmin
+/mockes
+/dist/
+
+# Go test and profiling artifacts
+*.test
+*.out
+coverage.*
+*.coverprofile
+*.prof
+
+# Go workspace and vendoring (not used by this repo)
+go.work
+go.work.sum
+/vendor/
+
+# Local config: real cluster details and credentials stay out of git.
+# The example and demo configs are tracked.
+config*.yaml
+config*.yml
+!config.example.yaml
+!config.demo.yaml
+.env
+.env.*
+
+# Screenshot script dependencies (docs/screenshots stays tracked)
+node_modules/
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store

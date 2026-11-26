@@ -1,0 +1,283 @@
+# esadmin
+
+**A small web tool for looking after Elasticsearch clusters.** It does what ElasticVue does (cluster overview, nodes, indices, shards, search, a REST console, snapshots), adds a **top-like Tasks view** with a parent → child tree and a Cancel button, and exposes **Prometheus metrics**.
+
+It is one Go binary with the UI built in. You give it a YAML file listing your clusters, open `http://localhost:8080`, and pick a cluster from the dropdown.
+
+![Tasks view](docs/screenshots/06-tasks-tree.png)
+
+---
+
+## In 30 seconds
+
+```bash
+# 1. Try it with no Elasticsearch at all: two fake clusters + esadmin
+make demo                     # then open http://localhost:8080
+
+# 2. Use it for real
+cp config.example.yaml config.yaml   # edit: list your clusters
+make build && ./bin/esadmin run -c config.yaml
+```
+
+The minimum config looks like this:
+
+```yaml
+clusters:
+  - name: local
+    urls: [http://localhost:9200]
+```
+
+---
+
+## How it fits together
+
+![Architecture](docs/architecture.png)
+
+The browser never talks to Elasticsearch directly. Everything goes through esadmin, which:
+
+1. **serves the UI** (`index.html`, `app.js`, `style.css`), embedded in the binary with `go:embed`. It is plain JavaScript with no framework and no build step.
+2. **proxies ES calls** at `/api/clusters/{cluster}/es/<any ES path>`. The UI builds every page from ordinary ES APIs (`_cat/indices`, `_cluster/health`...). This is also what the REST console uses. Credentials stay on the server.
+3. **builds the task tree** at `/api/clusters/{cluster}/tasks`. It calls `GET _tasks?detailed&group_by=none`, links each task to its `parent_task_id`, works out depth and descendant counts, and adds a summary.
+4. **polls each cluster in the background** (`_tasks` and `_cat/shards`) for `/metrics`. Prometheus scrapes read a cached snapshot, so scraping never adds load on Elasticsearch. The metrics are designed to sit next to `elasticsearch_exporter` without repeating it.
+
+### Example: what happens when you click Cancel on a task
+
+```
+Browser                         esadmin                              Elasticsearch
+  │ POST /api/clusters/prod-logs/tasks/bQta…:5693/cancel
+  │ ───────────────────────────▶ │ cluster read_only?  → 403 if yes
+  │                              │ POST _tasks/bQta…:5693/_cancel ───▶ │ cancels the task
+  │                              │ esadmin_task_cancellations_total++  │ and its children
+  │ ◀─────────────────────────── │ ◀────────────────────────────────── │
+  │ toast "Cancelled …", tree reloads
+```
+
+---
+
+## Pages
+
+| URL (hash route) | What it does |
+|---|---|
+| `#/<cluster>/overview` | Health, nodes, indices, docs, store size, pending tasks, heap and disk bars, unassigned shards with an *Explain allocation* button |
+| `#/<cluster>/nodes` | Every node with role letters, heap, RAM, CPU, load, disk (bars turn yellow and red at the 85% and 90% watermarks), version, uptime. Refreshes every 15 s |
+| `#/<cluster>/indices` | Filter and sort, aliases shown as badges, settings/mappings/stats in a pop-up, create, delete (you type the name to confirm), open/close, refresh, flush, force merge, clear cache, set replicas |
+| `#/<cluster>/mappings` | **Flattened mapping**: one row per field with its full dotted path (`http.request.method`), type, key properties (`index=false`, `ignore_above`, `copy_to`, `format`, analyzers...), multi-fields, runtime fields and "in nested" markers. Load an index, an alias or a pattern (`logs-app-*`) to compare indices: a field whose type differs between them is flagged as a **conflict**. Summary cards show field-limit usage. Filter by path or type, export to CSV, view the raw JSON |
+| `#/<cluster>/shards` | Grid of indices × nodes. Filled = primary, outlined = replica, red = unassigned, yellow = initializing, blue = relocating. Can filter to problem indices only |
+| `#/<cluster>/tasks` | **Top-like tasks view**, described below |
+| `#/<cluster>/search` | Pick an index or alias, write a Lucene query string, see `_source` as a table, click a row for the full JSON |
+| `#/<cluster>/console` | Method + path + JSON body, highlighted response, status and timing, built-in examples, history (kept in the browser) |
+| `#/<cluster>/snapshots` | Repositories, their snapshots (state, duration, failed shards), create, restore (with rename), delete |
+| `/metrics` | Prometheus metrics |
+| `/healthz` | Liveness probe |
+
+### The Tasks view
+
+- **Auto-refresh**: 10 s by default (`tasks.refresh_interval`), changeable in the UI (off, 2, 5, 10, 30, 60 s). There is a Pause button and a thin countdown bar.
+- **Header**, like the top of `top`: running tasks, root tasks, cancellable, longest running, busiest node. A *By action* panel lists count and max running time per action. Click an action to filter on it.
+- **Tree mode**: parent → child with expand/collapse. A badge shows direct children / all descendants. A task whose parent is not in the list is marked *orphan*.
+- **Flat mode**: a sortable list (running time, action, node, start).
+- **Filter** by action, description, node or task id. Monitoring tasks (`cluster:monitor/*`, including esadmin's own `_tasks` call) are hidden by default.
+- **Click a row** to see the task id, parent, headers (such as `X-Opaque-Id`, which tells you which app sent it), the full description and the `status` JSON (for example reindex progress).
+- **Cancel** shows on cancellable tasks. The confirm box says how many children are cancelled with it.
+- Running time is yellow over 1 minute and red over 10 minutes.
+
+---
+
+## Configuration
+
+See [`config.example.yaml`](config.example.yaml) for every option. The main ones:
+
+```yaml
+listen: ":8080"
+auth:                      # optional basic auth for the UI/API (/metrics and /healthz stay open)
+  username: admin
+  password: ${ESADMIN_PASSWORD}
+tasks:
+  refresh_interval: 10s
+metrics:
+  interval: 30s            # how often clusters are polled for /metrics
+  long_task_threshold: 5m  # tasks longer than this count as long running
+  oversized_shard_gb: 50   # shards bigger than this count as oversized
+clusters:
+  - name: prod-logs        # used in URLs and metric labels
+    description: Production logging
+    urls: [https://es1:9200, https://es2:9200]   # round-robin, fails over on connection errors
+    username: esadmin
+    password: ${ES_PROD_PASSWORD}                 # ${VAR} is read from the environment
+    # api_key: ${ES_API_KEY}                      # alternative to username/password
+    read_only: false       # true blocks every write from the UI
+    timeout: 30s
+    tls:
+      ca_file: /etc/esadmin/ca.pem
+      # cert_file / key_file for mutual TLS, insecure_skip_verify for labs
+```
+
+**`read_only: true`** lets through only GET/HEAD and POSTs to read endpoints (`_search`, `_count`, `_msearch`, `_sql`, `_esql`, `_field_caps`...). Deletes, closes, settings changes and task cancels get a 403. The UI shows a *read-only* badge and disables the write buttons.
+
+### Elasticsearch privileges
+
+For a read-only user: cluster `monitor`, and indices `monitor` + `view_index_metadata` (+ `read` to use Search) on `*`. To cancel tasks and manage indices/snapshots, add `manage` (cluster) and `manage`/`delete_index` (indices), or use a broader role.
+
+---
+
+## Prometheus metrics
+
+**Short version:** esadmin only exports metrics that the standard [prometheus-community `elasticsearch_exporter`](https://github.com/prometheus-community/elasticsearch_exporter) does not already have. Run the two side by side: the exporter covers the "how big and how healthy" numbers, and esadmin adds the troubleshooting signals behind them.
+
+### What is left to elasticsearch_exporter
+
+I checked against elasticsearch_exporter **v1.11.0** (its `metrics.md` and collector source). It already exports the following, so esadmin does **not**:
+
+| Area | elasticsearch_exporter metric(s) | Exporter flag |
+|---|---|---|
+| Cluster health: status, node counts, shard counts by state, pending tasks, max wait | `elasticsearch_cluster_health_*` | on by default |
+| JVM heap and GC, CPU, load, disk, indexing and search counters | `elasticsearch_jvm_*`, `elasticsearch_os_*`, `elasticsearch_filesystem_*`, `elasticsearch_indices_*` | on by default (`--es.all` for every node) |
+| Thread pool queue, active, **rejected** | `elasticsearch_thread_pool_*_count` | on by default |
+| Circuit breaker trips | `elasticsearch_breakers_tripped` | on by default |
+| Per-index docs and store size | `elasticsearch_indices_docs_primary`, `elasticsearch_indices_store_size_bytes_*` | `--es.indices` |
+| Snapshot count, latest snapshot time, failed shards | `elasticsearch_snapshot_stats_*` | `--collector.snapshots` |
+| Number of tasks per action | `elasticsearch_task_stats_action{action}` | `--collector.tasks` (filters on `indices:*` by default) |
+| Mapped field count, disk watermarks, SLM, ILM, data streams, health report | `elasticsearch_indices_mappings_stats_fields`, `elasticsearch_clustersettings_*`, `elasticsearch_slm_*`, `elasticsearch_ilm_*`... | various opt-in flags |
+
+An earlier draft of esadmin exported its own versions of the health, node, index and snapshot metrics. Those have been removed.
+
+### What esadmin adds
+
+Every metric starts with `esadmin_` and carries a `cluster` label (the name from `config.yaml`). The poller makes two calls per cluster every `metrics.interval`: `GET _tasks` and `GET _cat/shards`. A scrape only reads the cached result.
+
+**Tasks.** The exporter only counts tasks. These show how long they run, how far they fan out, and whether cancels are working:
+
+| Metric | Why it is useful |
+|---|---|
+| `tasks_max_running_seconds{action}` | Longest-running task of each action family. Catches a stuck reindex or a runaway search |
+| `tasks_long_running{action}` | Tasks running longer than `metrics.long_task_threshold` (default 5m) |
+| `tasks_max_descendants{action}` | Biggest fan-out under one root task, e.g. a search hitting 900 shards |
+| `tasks_node_running{node}` | Running tasks per node. Shows a hot node |
+| `tasks_cancellable` | How many running tasks could be cancelled |
+| `tasks_cancelling` | Tasks already cancelled but still running, i.e. stuck cancellations |
+
+esadmin's own `_tasks` listing is left out of these counts. Action families group sub-actions together, so `indices:data/read/search[phase/query]` counts as `indices:data/read/search`.
+
+**Shards.** Health only tells you *how many* shards are unassigned. These tell you *why*, and whether shards are balanced and sized well:
+
+| Metric | Why it is useful |
+|---|---|
+| `shards_unassigned_by_reason{reason,prirep}` | NODE_LEFT vs ALLOCATION_FAILED vs INDEX_CREATED... |
+| `node_shards{node}` | Assigned shards per node, a balance check |
+| `shard_max_size_bytes` | Largest shard in the cluster |
+| `shards_oversized{prirep}` | Shards above `metrics.oversized_shard_gb` (default 50) |
+
+**esadmin itself.**
+
+| Metric | Why it is useful |
+|---|---|
+| `es_request_duration_seconds{cluster,method,endpoint,code}` | Latency histogram of every call esadmin makes, which is roughly what users of the UI feel. Endpoints are normalised (`{index}/_search`, `_tasks/{id}/_cancel`) |
+| `poll_up`, `poll_duration_seconds`, `poll_errors_total{section}`, `poll_last_success_timestamp_seconds` | Whether esadmin can reach each cluster |
+| `task_cancellations_total{result}` | Audit count of cancels made from the UI (ok, error, forbidden) |
+| `http_requests_total{route,code}` | Traffic on the esadmin UI and API |
+
+Example alerts, mixing both sources:
+
+```yaml
+# from elasticsearch_exporter
+- alert: ElasticsearchRed
+  expr: elasticsearch_cluster_health_status{color="red"} == 1
+  for: 1m
+# from esadmin
+- alert: ElasticsearchShardsUnassignedAllocationFailed
+  expr: esadmin_shards_unassigned_by_reason{reason="ALLOCATION_FAILED"} > 0
+  for: 5m
+- alert: ElasticsearchLongRunningTask
+  expr: esadmin_tasks_max_running_seconds{action=~"indices:.*"} > 3600
+- alert: ElasticsearchStuckTaskCancellation
+  expr: esadmin_tasks_cancelling > 0
+  for: 10m
+- alert: ElasticsearchOversizedShards
+  expr: esadmin_shards_oversized > 0
+- alert: EsadminCannotReachCluster
+  expr: esadmin_poll_up == 0
+  for: 2m
+```
+
+---
+
+## Screenshots
+
+These were taken with headless Chromium against the bundled mock cluster (`cmd/mockes`), so the data is made up but realistic. To take them again: run `make demo`, then `make screenshots`.
+
+| | |
+|---|---|
+| **Overview**<br>![](docs/screenshots/01-overview.png) | **Nodes**<br>![](docs/screenshots/02-nodes.png) |
+| **Indices**<br>![](docs/screenshots/03-indices.png) | **Index details (settings / mappings / stats)**<br>![](docs/screenshots/04-index-info.png) |
+| **Shards grid**<br>![](docs/screenshots/05-shards.png) | **Tasks: tree**<br>![](docs/screenshots/06-tasks-tree.png) |
+| **Tasks: flat, sorted by running time**<br>![](docs/screenshots/07-tasks-flat.png) | **Tasks: row detail (reindex progress)**<br>![](docs/screenshots/08-task-detail.png) |
+| **Tasks: cancel confirmation**<br>![](docs/screenshots/09-task-cancel.png) | **Search**<br>![](docs/screenshots/10-search.png) |
+| **REST console**<br>![](docs/screenshots/11-console.png) | **Snapshots**<br>![](docs/screenshots/12-snapshots.png) |
+| **Read-only cluster (write buttons disabled)**<br>![](docs/screenshots/13-readonly-cluster.png) | **/metrics**<br>![](docs/screenshots/14-metrics.png) |
+| **Mappings: one index, flattened**<br>![](docs/screenshots/15-mappings-index.png) | **Mappings: pattern with a type conflict**<br>![](docs/screenshots/16-mappings-pattern-conflicts.png) |
+
+---
+
+## Project layout
+
+```
+main.go                     run/version subcommands, wiring, graceful shutdown
+version.go                  embeds VERSION.txt (the single source of the version)
+internal/config             YAML loading, ${ENV} expansion, validation
+internal/es                 tiny ES HTTP client (auth, TLS, failover, timing)
+internal/tasks              _tasks parsing, parent→child tree, summary (+ tests)
+internal/metrics            background poller + Prometheus collector
+internal/server             routes: UI, proxy, tasks API, read-only guard, basic auth
+web/static                  index.html, app.js, style.css (embedded)
+cmd/mockes                  fake Elasticsearch for demos/screenshots/UI work
+scripts/screenshots.js      Playwright script that captures every page
+```
+
+## Command line
+
+```bash
+esadmin run -c /path/to/config.yml   # start the web UI (--c, -config and --config also work)
+esadmin run -c config.yml -listen :9090 -debug
+esadmin version                      # prints the contents of VERSION.txt, e.g. 0.1.0
+esadmin help
+```
+
+| `run` flag | Default | What it does |
+|---|---|---|
+| `-c`, `-config` | `config.yaml` | Path to the YAML config |
+| `-listen` | from config | Override the listen address |
+| `-debug` | off | Verbose logging |
+
+## Versioning
+
+Two things identify a build, and `esadmin version` prints both:
+
+```
+$ esadmin version
+esadmin 0.1.0
+  commit:  3f9c2a1
+  built:   2026-11-26T02:10:00Z
+  go:      go1.24.7
+```
+
+- **Version** lives in one place: [`VERSION.txt`](VERSION.txt) at the repo root. `version.go` embeds it with `//go:embed`, so it is baked into the binary and needs no file next to it. To release, edit `VERSION.txt` and rebuild.
+- **Git commit** is stamped in at build time. `make build` runs `git rev-parse --short HEAD` and passes it with `-ldflags "-X main.commit=..."` (plus the build time), adding `-dirty` when there are uncommitted changes. A plain `go build` inside a git checkout still gets the hash, because Go records it automatically and esadmin reads it with `runtime/debug.ReadBuildInfo`. Outside a git checkout it shows `unknown`.
+- **Docker** has no `.git` in the build, so `make docker` passes the hash as `--build-arg COMMIT=...` and tags the image `esadmin:<version>` and `esadmin:latest`.
+
+`make version` prints the version and commit without building. The startup log line also includes both.
+
+## Building
+
+```bash
+make test      # go vet + unit tests
+make build     # bin/esadmin and bin/mockes
+make docker    # distroless image; mount your config at /etc/esadmin/config.yaml
+```
+
+Needs Go 1.22 or later (it uses the method and wildcard patterns of `net/http.ServeMux`). It was written against the Elasticsearch 8.x REST API and, so far, tested only against the bundled mock (`cmd/mockes`). The APIs it uses also exist in 7.x, but that has not been tried.
+
+## Security notes
+
+- esadmin holds the ES credentials, and anyone who can open the UI can use them. Turn on `auth:`, put it behind your SSO proxy, or bind it to localhost.
+- Use `read_only: true` and an ES user with only `monitor` privileges for clusters where you only want to look.
+- Every task cancel is logged (`task cancel cluster=… task=… remote=…`) and counted in `esadmin_task_cancellations_total`.

@@ -1,0 +1,50 @@
+# esadmin configuration
+#
+# Any ${VAR} is expanded from the environment, so secrets can stay out of
+# this file:  ES_PROD_PASSWORD=... esadmin run -c config.yaml
+
+listen: ":8080"
+
+# Optional: protect the UI and API with HTTP basic auth.
+# /metrics and /healthz stay open so Prometheus and probes keep working.
+# auth:
+#   username: admin
+#   password: ${ESADMIN_PASSWORD}
+
+tasks:
+  # Default auto-refresh interval of the Tasks page (changeable in the UI).
+  refresh_interval: 10s
+
+metrics:
+  enabled: true
+  # How often every cluster is polled for /metrics. Scrapes never hit ES.
+  interval: 30s
+  # Tasks running longer than this count as "long running".
+  long_task_threshold: 5m
+  # Shards bigger than this count as "oversized" (Elastic suggests 10-50 GB).
+  oversized_shard_gb: 50
+  # Health, node, index and snapshot stats are deliberately NOT exported:
+  # use prometheus-community/elasticsearch_exporter for those (see README).
+
+clusters:
+  - name: prod-logs
+    description: Production logging cluster
+    urls:
+      - https://es-prod-1.example.com:9200
+      - https://es-prod-2.example.com:9200   # tried in turn; failover on connection errors
+    username: esadmin
+    password: ${ES_PROD_PASSWORD}
+    tls:
+      ca_file: /etc/esadmin/prod-ca.pem
+    timeout: 30s
+
+  - name: analytics
+    description: Analytics (read-only for safety)
+    urls: [https://es-analytics.example.com:9200]
+    api_key: ${ES_ANALYTICS_API_KEY}   # base64 "id:key", as returned by the create API key API
+    read_only: true                    # blocks deletes, closes, task cancel, PUT/DELETE in the console
+
+  - name: local
+    urls: [http://localhost:9200]
+    tls:
+      insecure_skip_verify: true
