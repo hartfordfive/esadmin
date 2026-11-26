@@ -1,4 +1,4 @@
-.PHONY: build test run version mock demo screenshots docker clean
+.PHONY: build test run version mock demo screenshots docker clean release
 
 BIN := bin/esadmin
 
@@ -36,5 +36,30 @@ docker:
 	docker build --build-arg COMMIT=$(COMMIT)$(DIRTY) --build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t esadmin:$(VERSION) -t esadmin:latest .
 
+# Cross-compile for the popular OS/CPU combos and package each one as
+#   dist/esadmin-<version>-<os>-<arch>.tgz
+# holding esadmin (esadmin.exe on Windows), config.example.yaml, README.md,
+# VERSION.txt and LICENSE in a folder of the same name, plus dist/SHA256SUMS.
+# Build only some: make release PLATFORMS="linux/amd64 darwin/arm64"
+PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+RELEASE_FILES := config.example.yaml README.md VERSION.txt LICENSE
+
+release:
+	@rm -rf dist && mkdir -p dist
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=; \
+		[ "$$os" = windows ] && ext=.exe; \
+		name=esadmin-$(VERSION)-$$os-$$arch; \
+		echo "building $$name.tgz"; \
+		mkdir -p dist/$$name || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" \
+			-o dist/$$name/esadmin$$ext . || exit 1; \
+		cp $(RELEASE_FILES) dist/$$name/ || exit 1; \
+		COPYFILE_DISABLE=1 tar -C dist -czf dist/$$name.tgz $$name || exit 1; \
+		rm -r dist/$$name; \
+	done
+	@cd dist && { command -v sha256sum >/dev/null && sha256sum *.tgz || shasum -a 256 *.tgz; } > SHA256SUMS
+	@ls -lh dist
+
 clean:
-	rm -rf bin
+	rm -rf bin dist

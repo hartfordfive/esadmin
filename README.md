@@ -271,8 +271,28 @@ esadmin 0.1.0
 ```bash
 make test      # go vet + unit tests
 make build     # bin/esadmin and bin/mockes
+make release   # .tgz per OS/arch (Linux, macOS, Windows; amd64 + arm64) in dist/
 make docker    # distroless image; mount your config at /etc/esadmin/config.yaml
 ```
+
+`make release` cross-compiles a static binary (`CGO_ENABLED=0`) for `linux`, `darwin` (macOS) and `windows`, each on `amd64` and `arm64`. Every binary is stamped with the version and git commit, like `make build`. Each one is packaged with the example config:
+
+```
+dist/
+├── esadmin-0.1.0-linux-amd64.tgz
+│   └── esadmin-0.1.0-linux-amd64/
+│       ├── esadmin              (esadmin.exe on Windows)
+│       ├── config.example.yaml
+│       ├── README.md
+│       ├── VERSION.txt
+│       └── LICENSE
+├── esadmin-0.1.0-linux-arm64.tgz
+├── esadmin-0.1.0-darwin-amd64.tgz   esadmin-0.1.0-darwin-arm64.tgz
+├── esadmin-0.1.0-windows-amd64.tgz  esadmin-0.1.0-windows-arm64.tgz
+└── SHA256SUMS
+```
+
+To build only some platforms: `make release PLATFORMS="linux/amd64 darwin/arm64"`. To ship a different example config, change `RELEASE_FILES` in the Makefile.
 
 Needs Go 1.22 or later (it uses the method and wildcard patterns of `net/http.ServeMux`). It was written against the Elasticsearch 8.x REST API and, so far, tested only against the bundled mock (`cmd/mockes`). The APIs it uses also exist in 7.x, but that has not been tried.
 
@@ -281,3 +301,9 @@ Needs Go 1.22 or later (it uses the method and wildcard patterns of `net/http.Se
 - esadmin holds the ES credentials, and anyone who can open the UI can use them. Turn on `auth:`, put it behind your SSO proxy, or bind it to localhost.
 - Use `read_only: true` and an ES user with only `monitor` privileges for clusters where you only want to look.
 - Every task cancel is logged (`task cancel cluster=… task=… remote=…`) and counted in `esadmin_task_cancellations_total`.
+
+## License
+
+Copyright 2026 Alain Lefebvre
+
+Licensed under the [Apache License, Version 2.0](LICENSE). You may use, modify and redistribute it, including commercially, as long as you keep the license and copyright notice. It comes with no warranty.

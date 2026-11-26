@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -116,8 +117,15 @@ func run(args []string) int {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	slog.Info("esadmin listening", "addr", cfg.Listen, "clusters", len(list), "version", Version, "commit", buildInfo().Commit)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	// Bind before logging so a busy port fails loudly instead of after a
+	// misleading "listening" line (another app may already answer on it).
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		slog.Error("cannot listen; is another program using this port? change `listen` in the config", "addr", cfg.Listen, "err", err)
+		return 1
+	}
+	slog.Info("esadmin listening", "addr", ln.Addr().String(), "clusters", len(list), "version", Version, "commit", buildInfo().Commit)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("server", "err", err)
 		return 1
 	}
