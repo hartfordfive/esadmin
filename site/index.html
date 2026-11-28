@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>esadmin · Open-source Elasticsearch admin and monitoring UI</title>
+  <meta name="description" content="esadmin is an open-source Elasticsearch admin UI in a single Go binary: cluster overview, nodes, indices, flattened mappings, shards, a top-like Tasks tree with Cancel, search, a REST console, snapshots and Prometheus metrics.">
+  <meta name="theme-color" content="#0d0f14">
+  <link rel="canonical" href="https://hartfordfive.github.io/esadmin/">
+  <meta property="og:title" content="esadmin: the Elasticsearch admin console in one binary">
+  <meta property="og:description" content="Cluster overview, a top-like Tasks tree with Cancel, flattened mappings with conflict checks, a REST console and Prometheus metrics. One Go binary, nothing installed on your nodes.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://hartfordfive.github.io/esadmin/">
+  <meta property="og:image" content="https://hartfordfive.github.io/esadmin/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "esadmin",
+   "description": "Open-source web UI for looking after Elasticsearch clusters, in a single Go binary.",
+   "applicationCategory": "DeveloperApplication", "operatingSystem": "Linux, macOS, Windows",
+   "softwareVersion": "0.1.0", "license": "https://www.apache.org/licenses/LICENSE-2.0",
+   "url": "https://hartfordfive.github.io/esadmin/", "codeRepository": "https://github.com/hartfordfive/esadmin",
+   "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>document.documentElement.classList.add('js');try{var t=localStorage.getItem('es-theme');if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+</head>
+<body>
+
+<!-- ───────────────────────── NAV ───────────────────────── -->
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="esadmin home">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M8 11h16M8 16h11M8 21h16" stroke="#0d0f14" stroke-width="3" stroke-linecap="round"/></svg>
+      esadmin
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#basics">The basics</a>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#tour">Tour</a>
+      <a href="#safety">Safety</a>
+      <a href="#metrics">Metrics</a>
+      <a href="#install">Install</a>
+    </nav>
+    <div class="nav-right">
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch light or dark theme">
+        <svg class="theme-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="theme-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <a class="btn small" href="https://github.com/hartfordfive/esadmin">
+        <svg width="17" height="17" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span class="github-label">GitHub</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ───────────────────────── HERO ───────────────────────── -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="pill-row">
+        <span class="pill"><span class="dot"></span>v0.1.0</span>
+        <span class="pill">tested on Elasticsearch 9.3</span>
+        <span class="pill">single Go binary</span>
+        <span class="pill">Apache 2.0</span>
+      </div>
+      <h1>See what your Elasticsearch cluster is <span class="hl">really doing<svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 9C50 3 140 2 198 7" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round" opacity=".55"/></svg></span>.</h1>
+      <p class="lede">
+        <strong>esadmin</strong> is a small web console for looking after Elasticsearch. Health, nodes, indices, shards, mappings
+        and snapshots on one screen, plus a <strong>top-like Tasks view</strong> that shows every running task as a tree you can cancel,
+        and <strong>Prometheus metrics</strong> the standard exporter doesn't have. One binary, one YAML file, nothing installed on your nodes.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="#install">
+          Get started
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+        <a class="btn" href="#basics">New here? Start with the basics</a>
+      </div>
+      <div class="term hero-term">
+        <div class="term-bar"><i></i><i></i><i></i><span>try it in 30 seconds, no Elasticsearch needed</span><button class="copy" data-copy="hero-cmd">copy</button></div>
+<pre id="hero-cmd"><span class="c-dim"># two fake clusters + esadmin, only needs Go</span>
+<span class="c-acc">$</span> git clone https://github.com/hartfordfive/esadmin && cd esadmin
+<span class="c-acc">$</span> make demo
+<span class="c-grn">✓</span> esadmin on <span class="c-blu">http://localhost:8080</span></pre>
+      </div>
+    </div>
+
+    <div class="hero-visual">
+      <div class="browser">
+        <div class="browser-bar"><i></i><i></i><i></i><span class="url">localhost:8080/#/prod-logs/tasks</span></div>
+        <img src="assets/screens/06-tasks-tree.png" width="1440" height="900" alt="esadmin Tasks page: a reindex task shown as a tree of bulk sub-tasks across nodes, with running times and Cancel buttons">
+      </div>
+      <div class="float-card kill">
+        <div class="k">cancel sent</div>
+        POST _tasks/bQta…:<span style="color:var(--acc)">5693</span>/_cancel
+      </div>
+      <div class="float-card health">
+        <div><div class="k">cluster</div><b>prod-logs</b> · 5 nodes · 15 indices</div>
+        <div class="badges"><span class="badge y">yellow</span><span class="badge r">1 unassigned</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── PROOF STRIP ───────────────────────── -->
+<section class="strip">
+  <div class="wrap">
+    <div class="strip-grid reveal">
+      <div><b>1</b><span>binary with the UI embedded</span></div>
+      <div><b>0</b><span>plugins or agents on your nodes</span></div>
+      <div><b>10</b><span>pages, from Overview to Snapshots</span></div>
+      <div><b>3</b><span>roles: viewer, operator, admin</span></div>
+      <div><b>6</b><span>platforms: Linux, macOS, Windows</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── THE BASICS ───────────────────────── -->
+<section class="section" id="basics">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">The basics</span>
+      <h2>What esadmin is, in plain words.</h2>
+      <p>If you already run Elasticsearch, skip to <a href="#how">How it works</a>. If not, here is the short version.</p>
+    </div>
+
+    <div class="basics">
+      <article class="basic reveal">
+        <span class="num">01 · what it is</span>
+        <h3>A website for your cluster</h3>
+        <p>You run one small program next to your clusters. It serves a web page where you pick a cluster from a dropdown and see
+          its health, its machines (nodes), its data (indices and shards) and the work it is doing right now (tasks).</p>
+      </article>
+      <article class="basic reveal">
+        <span class="num">02 · who it's for</span>
+        <h3>Whoever is on call</h3>
+        <p>The person who gets paged when search is slow or a cluster turns yellow. Developers can look, a support team can cancel
+          a runaway task or refresh an index, and senior admins can do everything. Each person gets one of three roles.</p>
+      </article>
+      <article class="basic reveal">
+        <span class="num">03 · what you need</span>
+        <h3>A YAML file and an account</h3>
+        <ul>
+          <li>The esadmin binary (or Docker image).</li>
+          <li>The address of each cluster.</li>
+          <li>An Elasticsearch account for esadmin to use.</li>
+        </ul>
+      </article>
+    </div>
+
+    <div class="arch simple reveal">
+      <svg viewBox="0 0 1000 190" role="img" aria-labelledby="simple-t">
+        <title id="simple-t">You open esadmin in a browser; esadmin calls Elasticsearch with its own account and sends the answers back</title>
+        <defs>
+          <marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--acc)"/></marker>
+          <marker id="sm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--muted)"/></marker>
+        </defs>
+        <rect class="box" x="10" y="30" width="230" height="120" rx="14"/>
+        <text class="t-title" x="34" y="70">You</text>
+        <text class="t-sub" x="34" y="96">a web browser</text>
+        <text class="t-sub" x="34" y="118">clicks, reads, cancels</text>
+
+        <rect class="box-acc" x="385" y="30" width="230" height="120" rx="14"/>
+        <text class="t-title" x="409" y="70">esadmin</text>
+        <text class="t-sub" x="409" y="96">checks your role</text>
+        <text class="t-sub" x="409" y="118">holds the ES password</text>
+
+        <rect class="box" x="760" y="16" width="230" height="44" rx="10"/><text class="t-sub" x="780" y="44" style="fill:var(--text)">Elasticsearch · prod-logs</text>
+        <rect class="box" x="760" y="68" width="230" height="44" rx="10"/><text class="t-sub" x="780" y="96" style="fill:var(--text)">Elasticsearch · staging</text>
+        <rect class="box" x="760" y="120" width="230" height="44" rx="10"/><text class="t-sub" x="780" y="148" style="fill:var(--text)">… as many as you list</text>
+
+        <path id="s1" class="wire-acc" d="M240 76 H383" marker-end="url(#sa)"/>
+        <path class="wire" d="M383 108 H242" marker-end="url(#sm)"/>
+        <text class="t-sub" x="262" y="66" style="font-size:11px">"show me tasks"</text>
+        <text class="t-sub" x="262" y="128" style="font-size:11px">a page of answers</text>
+
+        <path id="s2" class="wire-acc" d="M615 76 C690 76 690 38 758 38" marker-end="url(#sa)"/>
+        <path class="wire-acc" d="M615 90 H758" marker-end="url(#sa)"/>
+        <path class="wire-acc" d="M615 104 C690 104 690 142 758 142" marker-end="url(#sa)"/>
+        <text class="t-sub" x="634" y="182" style="font-size:11px">ordinary ES REST calls</text>
+
+        <g class="anim">
+          <circle class="packet" r="4"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#s1"/></animateMotion></circle>
+          <circle class="packet" r="4"><animateMotion dur="2.2s" begin="1.1s" repeatCount="indefinite"><mpath href="#s2"/></animateMotion></circle>
+        </g>
+      </svg>
+    </div>
+    <p class="fig-cap reveal">Your browser never talks to Elasticsearch. It only talks to esadmin, which makes the calls for you.</p>
+
+    <div class="glossary reveal">
+      <div><b>node</b>One Elasticsearch server. A cluster is a group of nodes working together.</div>
+      <div><b>index · shard</b>An index is a collection of documents, split into shards spread over the nodes. A replica is a copy of a shard.</div>
+      <div><b>task</b>Work the cluster is doing right now: a search, a bulk write, a reindex. Big tasks start child tasks on other nodes.</div>
+      <div><b>health</b>Green: every shard is placed. Yellow: some replicas are missing. Red: some data is unavailable.</div>
+      <div><b>mapping</b>The type of each field (text, keyword, date…). Two indices that disagree on a type cause search errors.</div>
+      <div><b>Prometheus</b>A monitoring system that reads numbers from a <code>/metrics</code> page and alerts on them.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── HOW IT WORKS ───────────────────────── -->
+<section class="section alt" id="how">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">How it fits together</span>
+      <h2>One binary between your browser and every cluster.</h2>
+      <p>The UI is built from ordinary Elasticsearch APIs (<code>_cat/indices</code>, <code>_cluster/health</code>, <code>_tasks</code>…).
+        esadmin proxies them, adds a tasks tree and a metrics poller, and keeps the credentials on the server.</p>
+    </div>
+
+    <div class="arch reveal">
+      <svg viewBox="0 0 1120 420" role="img" aria-labelledby="arch-t">
+        <title id="arch-t">Architecture: the browser and Prometheus talk to esadmin; esadmin's proxy, tasks API and metrics poller share one Elasticsearch client per cluster</title>
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--muted)"/></marker>
+          <marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--acc)"/></marker>
+        </defs>
+
+        <!-- clients -->
+        <rect class="box" x="10" y="64" width="180" height="104" rx="12"/>
+        <text class="t-title" x="30" y="98">Browser</text>
+        <text class="t-sub" x="30" y="122">plain JS UI</text>
+        <text class="t-sub" x="30" y="142">no build step</text>
+
+        <rect class="box" x="10" y="292" width="180" height="92" rx="12"/>
+        <text class="t-title" x="30" y="326">Prometheus</text>
+        <text class="t-sub" x="30" y="350">scrapes /metrics</text>
+
+        <!-- esadmin -->
+        <rect class="box-acc" x="290" y="18" width="520" height="390" rx="16"/>
+        <text class="t-title" x="314" y="52" style="font-size:18px">esadmin</text>
+        <text class="t-acc" x="400" y="52">one Go binary · 127.0.0.1:8080</text>
+
+        <rect class="box" x="314" y="72" width="472" height="40" rx="8"/>
+        <text class="t-sub" x="330" y="97" style="fill:var(--text)">① Embedded UI · index.html, app.js, style.css (go:embed)</text>
+
+        <rect class="box" x="314" y="124" width="228" height="92" rx="8"/>
+        <text class="t-sub" x="330" y="148" style="fill:var(--text);font-weight:600">② ES proxy</text>
+        <text class="t-sub" x="330" y="168">/api/clusters/{c}/es/*</text>
+        <text class="t-sub" x="330" y="186">any method, path, body</text>
+        <text class="t-sub" x="330" y="204">role + read_only guard</text>
+
+        <rect class="box" x="558" y="124" width="228" height="92" rx="8"/>
+        <text class="t-sub" x="574" y="148" style="fill:var(--text);font-weight:600">③ Tasks API</text>
+        <text class="t-sub" x="574" y="168">GET …/tasks → tree</text>
+        <text class="t-sub" x="574" y="186">POST …/tasks/{id}/cancel</text>
+        <text class="t-sub" x="574" y="204">summary per action, node</text>
+
+        <rect class="box" x="314" y="236" width="472" height="56" rx="8"/>
+        <text class="t-sub" x="330" y="259" style="fill:var(--text);font-weight:600">ES client, one per cluster</text>
+        <text class="t-sub" x="330" y="279">password or API key · TLS · failover · every call timed</text>
+
+        <rect class="box" x="314" y="304" width="472" height="40" rx="8"/>
+        <text class="t-sub" x="330" y="329" style="fill:var(--text)">④ Poller · _tasks + _cat/shards every 30s → cached snapshot</text>
+
+        <rect class="box" x="314" y="356" width="472" height="38" rx="8"/>
+        <text class="t-sub" x="330" y="380" style="fill:var(--text)">⑤ /metrics · tasks · shards · esadmin itself</text>
+
+        <!-- internal arrows -->
+        <path class="wire" d="M428 216 V234" marker-end="url(#ah)"/>
+        <path class="wire" d="M672 216 V234" marker-end="url(#ah)"/>
+        <path class="wire" d="M550 304 V294" marker-end="url(#ah)"/>
+        <path class="wire" d="M700 344 V354" marker-end="url(#ah)"/>
+
+        <!-- clusters -->
+        <rect class="box" x="900" y="92" width="210" height="70" rx="12"/>
+        <text class="t-title" x="920" y="122">Elasticsearch</text><text class="t-sub" x="920" y="146">prod-logs</text>
+        <rect class="box" x="900" y="192" width="210" height="70" rx="12"/>
+        <text class="t-title" x="920" y="222">Elasticsearch</text><text class="t-sub" x="920" y="246">analytics (read-only)</text>
+        <rect class="box" x="900" y="292" width="210" height="70" rx="12"/>
+        <text class="t-title" x="920" y="322">Elasticsearch</text><text class="t-sub" x="920" y="346">… any number</text>
+
+        <!-- wires -->
+        <path class="wire" d="M190 92 H312" marker-end="url(#ah)"/>
+        <text class="t-sub" x="206" y="84" style="font-size:11px">HTML / JS</text>
+        <path id="w1" class="wire-acc" d="M190 140 C250 140 250 170 312 170" marker-end="url(#aha)"/>
+        <text class="t-sub" x="206" y="190" style="font-size:11px">fetch JSON</text>
+        <path id="w2" class="wire" d="M190 338 C250 338 250 375 312 375" marker-end="url(#ah)"/>
+        <text class="t-sub" x="204" y="330" style="font-size:11px">GET /metrics</text>
+
+        <path id="e1" class="wire-acc" d="M786 264 C850 264 850 127 898 127" marker-end="url(#aha)"/>
+        <path id="e2" class="wire-acc" d="M786 264 C850 264 850 227 898 227" marker-end="url(#aha)"/>
+        <path id="e3" class="wire-acc" d="M786 264 C850 264 850 327 898 327" marker-end="url(#aha)"/>
+        <text class="t-sub" x="900" y="80" style="font-size:11px">HTTPS, TLS 1.2+</text>
+
+        <g class="anim">
+          <circle class="packet" r="4"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#w1"/></animateMotion></circle>
+          <circle class="packet" r="4"><animateMotion dur="2.4s" begin=".8s" repeatCount="indefinite"><mpath href="#e1"/></animateMotion></circle>
+          <circle class="packet" r="4"><animateMotion dur="2.4s" begin="1.2s" repeatCount="indefinite"><mpath href="#e2"/></animateMotion></circle>
+          <circle class="packet" r="4"><animateMotion dur="2.4s" begin="1.6s" repeatCount="indefinite"><mpath href="#e3"/></animateMotion></circle>
+        </g>
+      </svg>
+    </div>
+
+    <ol class="steps reveal">
+      <li><b>Serves the UI</b>Plain JavaScript with no framework, embedded in the binary.</li>
+      <li><b>Proxies ES calls</b>Every page and the REST console go through <code>/api/clusters/{c}/es/</code>. Credentials never reach the browser.</li>
+      <li><b>Builds the task tree</b>Links each task in <code>_tasks</code> to its <code>parent_task_id</code> and counts descendants.</li>
+      <li><b>Polls in the background</b>Two calls per cluster, every <code>metrics.interval</code>.</li>
+      <li><b>Serves /metrics</b>Scrapes read the cache, so Prometheus adds no load on Elasticsearch.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ───────────────────────── FEATURES ───────────────────────── -->
+<section class="section" id="features">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Features</span>
+      <h2>What ElasticVue does, plus what you reach for during an incident.</h2>
+      <p>Cluster overview, nodes, indices, shards, search, a REST console and snapshots, then the parts that are usually missing.</p>
+    </div>
+
+    <div class="features">
+      <article class="feature reveal">
+        <span class="tag">top-like</span>
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v6a2 2 0 0 0 2 2h4M4 10v8a2 2 0 0 0 2 2h4"/><rect x="12" y="9" width="8" height="6" rx="1.5"/><rect x="12" y="17" width="8" height="5" rx="1.5"/><rect x="2" y="1" width="6" height="4" rx="1"/></svg></div>
+        <h3>Tasks as a tree, with Cancel</h3>
+        <p>Every running task linked to its children across nodes, with running time, node and description. Cancel a reindex and its 7 children in one click.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div>
+        <h3>Overview at a glance</h3>
+        <p>Health, nodes, indices, docs, store size, pending tasks, heap and disk bars, and unassigned shards with an <em>Explain allocation</em> button.</p>
+      </article>
+      <article class="feature reveal">
+        <span class="tag">conflicts</span>
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></div>
+        <h3>Flattened mappings</h3>
+        <p>One row per field with its dotted path and type. Load a pattern like <code>logs-app-*</code> and fields whose type differs between indices are flagged.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+        <h3>Shards grid</h3>
+        <p>Indices × nodes. Primary, replica, unassigned, initializing and relocating each have their own look. Filter to problem indices only.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+        <h3>Indices &amp; nodes</h3>
+        <p>Sort and filter indices, see aliases, create, delete (type the name to confirm), open, close, refresh, flush, force merge, set replicas. Nodes show heap, CPU, load and disk against the watermarks.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5M12 19h8"/></svg></div>
+        <h3>REST console with tabs</h3>
+        <p>Each tab keeps its own method, path, body and last response. History, examples, timing. On reload only GET and HEAD tabs are re-sent, never a write.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
+        <h3>Search</h3>
+        <p>Pick an index or alias, write a Lucene query string, see <code>_source</code> as a table and click a row for the full JSON.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></div>
+        <h3>Cluster settings</h3>
+        <p>Every transient and persistent setting with its effective value and where it comes from. Overridden values shown underneath. Read-only.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></div>
+        <h3>Snapshots</h3>
+        <p>Repositories and their snapshots with state, duration and failed shards. Create, restore (with rename) and delete.</p>
+      </article>
+      <article class="feature reveal">
+        <span class="tag">/metrics</span>
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg></div>
+        <h3>Prometheus metrics</h3>
+        <p>Only what <code>elasticsearch_exporter</code> doesn't have: long-running and stuck tasks, fan-out, why shards are unassigned, oversized shards.</p>
+      </article>
+      <article class="feature reveal">
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+        <h3>Roles, read-only clusters, Who am I</h3>
+        <p>Viewer, operator and admin per person, <code>read_only</code> per cluster, and a panel showing the ES account's roles, role mappings and privileges.</p>
+      </article>
+      <article class="feature reveal">
+        <span class="tag">demo</span>
+        <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4 19a2 2 0 0 0 1.7 3h12.6a2 2 0 0 0 1.7-3L14 9V3"/></svg></div>
+        <h3>Mock clusters &amp; test data</h3>
+        <p><code>make demo</code> runs two fake clusters, no Elasticsearch needed. <code>make populate</code> fills a test index on a real cluster with bash and curl.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── TOUR ───────────────────────── -->
+<section class="section alt" id="tour">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Product tour</span>
+      <h2>Click through the real UI.</h2>
+      <p>These screenshots come from the bundled mock cluster, so the data is made up but realistic. Click an image to see it full size.</p>
+    </div>
+
+    <div class="tour reveal">
+      <div class="tour-tabs" role="tablist" aria-label="Pages">
+        <button class="tour-tab" role="tab" aria-selected="true" data-img="assets/screens/01-overview.png" data-src="_cluster/health · _cluster/stats · _cat/shards"><b>Overview</b><span>Health, nodes, docs, heap and disk, shards needing attention.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/06-tasks-tree.png" data-src="GET _tasks?detailed&amp;group_by=none"><b>Tasks</b><span>Parent → child tree, top-like header, Cancel.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/16-mappings-pattern-conflicts.png" data-src="GET {pattern}/_mapping"><b>Mappings</b><span>Flattened fields, and type conflicts across a pattern.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/05-shards.png" data-src="_cat/shards · _cat/nodes"><b>Shards</b><span>Indices × nodes, problem shards in colour.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/03-indices.png" data-src="_cat/indices · _cat/aliases"><b>Indices</b><span>Filter, sort, aliases, and every index action.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/11-console.png" data-src="/api/clusters/{cluster}/es/*"><b>REST console</b><span>Tabs, history, examples and timing.</span></button>
+        <button class="tour-tab" role="tab" aria-selected="false" data-img="assets/screens/19-whoami.png" data-src="_security/_authenticate · _security/user/_privileges"><b>Who am I</b><span>The ES account's roles, mappings and privileges.</span></button>
+      </div>
+      <div class="tour-stage">
+        <div class="browser">
+          <div class="browser-bar"><i></i><i></i><i></i><span class="url" id="tour-url">localhost:8080/#/prod-logs/overview</span></div>
+          <img id="tour-img" src="assets/screens/01-overview.png" alt="esadmin Overview page" loading="lazy">
+        </div>
+        <div class="tour-caption"><span>Built from</span><span class="src" id="tour-src">_cluster/health · _cluster/stats · _cat/shards</span></div>
+      </div>
+    </div>
+
+    <div class="thumbs reveal" aria-label="More screenshots">
+      <button data-full="assets/screens/02-nodes.png"><img src="assets/screens/02-nodes.png" alt="" loading="lazy"><span>Nodes</span></button>
+      <button data-full="assets/screens/04-index-info.png"><img src="assets/screens/04-index-info.png" alt="" loading="lazy"><span>Index details</span></button>
+      <button data-full="assets/screens/07-tasks-flat.png"><img src="assets/screens/07-tasks-flat.png" alt="" loading="lazy"><span>Tasks: flat, by running time</span></button>
+      <button data-full="assets/screens/08-task-detail.png"><img src="assets/screens/08-task-detail.png" alt="" loading="lazy"><span>Tasks: reindex progress</span></button>
+      <button data-full="assets/screens/09-task-cancel.png"><img src="assets/screens/09-task-cancel.png" alt="" loading="lazy"><span>Tasks: cancel confirmation</span></button>
+      <button data-full="assets/screens/18-tasks-type-filter.png"><img src="assets/screens/18-tasks-type-filter.png" alt="" loading="lazy"><span>Tasks: filter by type</span></button>
+      <button data-full="assets/screens/15-mappings-index.png"><img src="assets/screens/15-mappings-index.png" alt="" loading="lazy"><span>Mappings: one index</span></button>
+      <button data-full="assets/screens/10-search.png"><img src="assets/screens/10-search.png" alt="" loading="lazy"><span>Search</span></button>
+      <button data-full="assets/screens/12-snapshots.png"><img src="assets/screens/12-snapshots.png" alt="" loading="lazy"><span>Snapshots</span></button>
+      <button data-full="assets/screens/17-cluster-settings.png"><img src="assets/screens/17-cluster-settings.png" alt="" loading="lazy"><span>Cluster settings</span></button>
+      <button data-full="assets/screens/13-readonly-cluster.png"><img src="assets/screens/13-readonly-cluster.png" alt="" loading="lazy"><span>Read-only cluster</span></button>
+      <button data-full="assets/screens/14-metrics.png"><img src="assets/screens/14-metrics.png" alt="" loading="lazy"><span>/metrics</span></button>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── EXAMPLE ───────────────────────── -->
+<section class="section" id="example">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Example</span>
+      <h2>A reindex, from a flat list to a tree you can cancel.</h2>
+      <p>Someone runs <code>_reindex</code> from <code>products-v2</code> to <code>products-v3</code>. Elasticsearch starts a bulk task, which starts
+        one shard-level task per shard on other nodes. <code>_tasks</code> returns them as a flat list. esadmin links them by <code>parent_task_id</code>.</p>
+    </div>
+
+    <div class="example reveal">
+      <div class="ex-card">
+        <h4>GET _tasks · flat</h4>
+        <table>
+          <tr><th>node</th><th>id</th><th>action</th><th>parent</th></tr>
+          <tr><td>es-hot-1</td><td class="hl-a">5693</td><td>…/write/reindex</td><td>·</td></tr>
+          <tr><td>es-hot-1</td><td>6821</td><td>…/write/bulk</td><td class="hl-a">5693</td></tr>
+          <tr><td>es-hot-2</td><td>6887</td><td>…/bulk[s]</td><td>6821</td></tr>
+          <tr><td>es-hot-2</td><td>6901</td><td>…/bulk[s][p]</td><td>6887</td></tr>
+        </table>
+      </div>
+      <div class="ex-arrow" aria-hidden="true">
+        <svg width="46" height="24" viewBox="0 0 46 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h40M33 4l9 8-9 8"/></svg>
+      </div>
+      <div class="ex-card">
+        <h4>Tasks page · tree</h4>
+        <div class="tree">
+          <div class="row"><span class="q">▾ reindex<span class="cnt">1/7</span></span><span class="node">es-hot-1 · <span class="slow">47m</span></span><span class="kill-btn">Cancel</span></div>
+          <div class="row child"><span class="q">▾ bulk<span class="cnt">3/6</span></span><span class="node">es-hot-1 · 2.5s</span><span></span></div>
+          <div class="row d2"><span class="q">▾ bulk[s]</span><span class="node">es-hot-2 · 2.4s</span><span></span></div>
+          <div class="row d3"><span class="q">bulk[s][p]</span><span class="node">es-hot-2 · 2.3s</span><span></span></div>
+        </div>
+      </div>
+    </div>
+    <p class="note reveal">The badge <b>1/7</b> means 1 direct child and 7 descendants. Running time turns yellow after 1 minute and red after 10.
+      A task whose parent isn't in the list is marked <em>orphan</em>. Monitoring tasks, including esadmin's own <code>_tasks</code> call, are hidden by default.</p>
+
+    <h3 class="reveal" style="font-size:22px;margin:60px 0 18px">What happens when you click Cancel</h3>
+    <div class="arch seq reveal">
+      <svg viewBox="0 0 1060 430" role="img" aria-labelledby="seq-t">
+        <title id="seq-t">Cancel sequence: the browser asks esadmin, esadmin checks the role, then asks Elasticsearch to cancel the task and its children</title>
+        <defs>
+          <marker id="qa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--acc)"/></marker>
+          <marker id="qm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--muted)"/></marker>
+          <marker id="qr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker>
+        </defs>
+        <rect class="actor" x="60" y="10" width="160" height="44" rx="10"/><text class="t-title" x="106" y="38">Browser</text>
+        <rect class="box-acc" x="450" y="10" width="160" height="44" rx="10"/><text class="t-title" x="496" y="38">esadmin</text>
+        <rect class="actor" x="840" y="10" width="180" height="44" rx="10"/><text class="t-title" x="866" y="38">Elasticsearch</text>
+        <path class="life" d="M140 54 V420"/><path class="life" d="M530 54 V420"/><path class="life" d="M930 54 V420"/>
+
+        <path class="msg" d="M140 96 H526" marker-end="url(#qa)"/>
+        <text class="t-sub" x="156" y="86">① POST /api/clusters/prod-logs/tasks/…:5693/cancel</text>
+
+        <rect class="note-box" x="545" y="112" width="300" height="56" rx="8"/>
+        <text class="t-sub" x="558" y="136" style="fill:var(--text)">② operator or admin?</text>
+        <text class="t-sub" x="558" y="156" style="fill:var(--text)">   cluster not read_only?</text>
+
+        <path class="deny" d="M526 190 H144" marker-end="url(#qr)"/>
+        <text class="t-red" x="200" y="182">no → 403, nothing reaches Elasticsearch</text>
+
+        <path class="msg" d="M530 232 H926" marker-end="url(#qa)"/>
+        <text class="t-acc" x="546" y="222">③ POST _tasks/…:5693/_cancel</text>
+
+        <rect class="note-box" x="770" y="248" width="270" height="40" rx="8"/>
+        <text class="t-sub" x="784" y="273" style="fill:var(--text)">cancels the task + 7 children</text>
+
+        <path class="back" d="M926 312 H534" marker-end="url(#qm)"/>
+        <text class="t-sub" x="760" y="304">200 OK</text>
+
+        <rect class="note-box" x="290" y="326" width="490" height="40" rx="8"/>
+        <text class="t-sub" x="306" y="351" style="fill:var(--text)">④ esadmin_task_cancellations_total{result="ok"}++ · audit log</text>
+
+        <path class="back" d="M526 396 H144" marker-end="url(#qm)"/>
+        <text class="t-sub" x="156" y="388">⑤ toast "Cancelled …", tree reloads</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── SAFETY ───────────────────────── -->
+<section class="section alt" id="safety">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Roles &amp; safety</span>
+      <h2>Two gates before anything reaches the cluster.</h2>
+      <p>esadmin holds the Elasticsearch password, so anyone who can use esadmin can use that account. Every request must pass
+        esadmin's own role check first, then the privileges of the ES account. An esadmin role can only ever <em>narrow</em> what the account allows.</p>
+    </div>
+
+    <div class="arch reveal" style="margin-bottom:26px">
+      <svg viewBox="0 0 1060 170" role="img" aria-labelledby="gates-t">
+        <title id="gates-t">A request passes the esadmin role gate and then the Elasticsearch account's privileges</title>
+        <defs>
+          <marker id="ga" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--acc)"/></marker>
+          <marker id="gr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker>
+        </defs>
+        <rect class="box" x="10" y="40" width="170" height="70" rx="12"/>
+        <text class="t-title" x="30" y="70">alice</text><text class="t-sub" x="30" y="92">clicks Delete index</text>
+
+        <rect class="box-acc" x="270" y="24" width="270" height="102" rx="12"/>
+        <text class="t-title" x="290" y="54">Gate 1 · esadmin</text>
+        <text class="t-sub" x="290" y="78">role: viewer / operator / admin</text>
+        <text class="t-sub" x="290" y="98">+ cluster read_only flag</text>
+
+        <rect class="box-acc" x="630" y="24" width="250" height="102" rx="12"/>
+        <text class="t-title" x="650" y="54">Gate 2 · Elasticsearch</text>
+        <text class="t-sub" x="650" y="78">the ES account's role</text>
+        <text class="t-sub" x="650" y="98">e.g. esadmin_support</text>
+
+        <rect class="box" x="950" y="40" width="100" height="70" rx="12"/>
+        <text class="t-title" x="968" y="80">index</text>
+
+        <path class="wire-acc" d="M180 75 H268" marker-end="url(#ga)"/>
+        <path class="wire-acc" d="M540 75 H628" marker-end="url(#ga)"/>
+        <path class="wire-acc" d="M880 75 H948" marker-end="url(#ga)"/>
+        <path class="wire" style="stroke:var(--red)" d="M405 126 V150" marker-end="url(#gr)"/>
+        <text class="t-sub" x="420" y="160" style="fill:var(--red)">operator can't delete → 403</text>
+        <path class="wire" style="stroke:var(--red)" d="M755 126 V150" marker-end="url(#gr)"/>
+        <text class="t-sub" x="770" y="160" style="fill:var(--red)">no privilege → ES refuses</text>
+      </svg>
+    </div>
+
+    <div class="two">
+      <div class="card reveal">
+        <h3>Three roles</h3>
+        <p>One per person, in <code>auth.users</code>. With no <code>auth:</code> block everyone is an admin, which is only allowed on a loopback address.</p>
+        <table class="roles">
+          <thead><tr><th>Allowed</th><th class="c">viewer</th><th class="c">operator</th><th class="c">admin</th></tr></thead>
+          <tbody>
+            <tr><td>Every page, GET / HEAD, read-only POSTs (<code>_search</code>, <code>_count</code>, <code>_sql</code>, <code>_esql</code>…)</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="c yes">✓</td></tr>
+            <tr><td>Cancel tasks</td><td class="c no">·</td><td class="c yes">✓</td><td class="c yes">✓</td></tr>
+            <tr><td><code>_refresh</code>, <code>_flush</code>, <code>_cache/clear</code>, retry failed shards</td><td class="c no">·</td><td class="c yes">✓</td><td class="c yes">✓</td></tr>
+            <tr><td>Create, close, delete indices, replicas, snapshots, cluster settings</td><td class="c no">·</td><td class="c no">·</td><td class="c yes">✓</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card reveal">
+        <h3>What a request turns into</h3>
+        <p>A cluster with <code>read_only: true</code> treats everyone as a viewer, whatever their role.</p>
+        <div class="classify">
+          <div><span>GET _cat/indices</span><span class="lvl read">viewer</span></div>
+          <div><span>POST logs-*/_search</span><span class="lvl read">viewer</span></div>
+          <div><span>POST _tasks/…:5693/_cancel</span><span class="lvl op">operator</span></div>
+          <div><span>POST orders/_refresh</span><span class="lvl op">operator</span></div>
+          <div><span>PUT _cluster/settings</span><span class="lvl write">admin</span></div>
+          <div><span>DELETE orders</span><span class="lvl write">admin</span></div>
+          <div><span>GET ../../etc/passwd</span><span class="lvl refused">400</span></div>
+        </div>
+      </div>
+      <div class="card reveal">
+        <h3>Secure defaults</h3>
+        <ul class="checks">
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>Loopback by default.</b> Any other listen address refuses to start without logins.</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>Credentials stay server-side.</b> <code>password_file</code>, <code>api_key</code> or <code>${VAR}</code>, never in the browser.</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>CSRF and DNS-rebinding checks</b>, strict CSP, <code>X-Frame-Options: DENY</code>.</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>Login throttling:</b> 10 failures per IP in 5 minutes, 12+ character passwords.</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>Audit log</b> of every write, refusal and task cancel, with user, role, cluster and IP.</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span><b>Unknown YAML keys are errors</b>, so a typo can't silently turn a protection off.</span></li>
+        </ul>
+      </div>
+      <div class="card reveal">
+        <h3>Ready-made ES roles</h3>
+        <p>The <a href="https://github.com/hartfordfive/esadmin/blob/main/SETUP.md">setup guide</a> has ready-to-paste Elasticsearch roles for three kinds of users.</p>
+        <table class="roles">
+          <thead><tr><th>ES role</th><th>esadmin role</th><th>Risk if misused</th></tr></thead>
+          <tbody>
+            <tr><td><code>esadmin_readonly</code></td><td>viewer</td><td>Can read all data</td></tr>
+            <tr><td><code>esadmin_support</code></td><td>operator</td><td>Can slow the cluster down</td></tr>
+            <tr><td><code>esadmin_admin</code></td><td>admin</td><td><b>Can destroy the cluster</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── METRICS ───────────────────────── -->
+<section class="section" id="metrics">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Prometheus metrics</span>
+      <h2>Runs next to elasticsearch_exporter, not instead of it.</h2>
+      <p>esadmin only exports what the standard <code>elasticsearch_exporter</code> doesn't already have. Every metric starts with
+        <code>esadmin_</code> and carries a <code>cluster</code> label.</p>
+    </div>
+
+    <div class="split reveal">
+      <div><b>elasticsearch_exporter</b>How big and how healthy: cluster health, JVM, CPU, disk, thread pools, breakers, per-index size, snapshot stats, task counts.</div>
+      <div class="mine"><b>esadmin</b>The troubleshooting signals behind those numbers: how long tasks run, how far they fan out, whether cancels work, and <em>why</em> shards are unassigned.</div>
+    </div>
+
+    <div class="two">
+      <div class="card reveal">
+        <h3>Tasks &amp; shards</h3>
+        <table class="mtable">
+          <thead><tr><th>Metric</th><th>Tells you</th></tr></thead>
+          <tbody>
+            <tr><td>tasks_max_running_seconds{action}</td><td>A stuck reindex or a runaway search</td></tr>
+            <tr><td>tasks_long_running{action}</td><td>Tasks over <code>long_task_threshold</code> (5m)</td></tr>
+            <tr><td>tasks_max_descendants{action}</td><td>Biggest fan-out under one root task</td></tr>
+            <tr><td>tasks_node_running{node}</td><td>A hot node</td></tr>
+            <tr><td>tasks_cancelling</td><td>Cancelled but still running</td></tr>
+            <tr><td>shards_unassigned_by_reason{reason}</td><td>NODE_LEFT vs ALLOCATION_FAILED…</td></tr>
+            <tr><td>node_shards{node}</td><td>Shard balance</td></tr>
+            <tr><td>shards_oversized{prirep}</td><td>Shards over 50 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card reveal">
+        <h3>esadmin itself, and alerts</h3>
+        <div class="metrics-list">
+          <div><span>esadmin_es_request_duration_seconds</span><span>what UI users feel</span></div>
+          <div><span>esadmin_poll_up</span><span>can it reach the cluster</span></div>
+          <div><span>esadmin_task_cancellations_total</span><span>cancels from the UI</span></div>
+        </div>
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span>alerts.yaml</span><button class="copy" data-copy="alert-yaml">copy</button></div>
+<pre id="alert-yaml"><span class="c-dim">- </span><span class="c-blu">alert</span>: ElasticsearchShardsUnassignedAllocationFailed
+  <span class="c-blu">expr</span>: <span class="c-acc">esadmin_shards_unassigned_by_reason</span>{reason="ALLOCATION_FAILED"} &gt; 0
+  <span class="c-blu">for</span>: 5m
+<span class="c-dim">- </span><span class="c-blu">alert</span>: ElasticsearchStuckTaskCancellation
+  <span class="c-blu">expr</span>: <span class="c-acc">esadmin_tasks_cancelling</span> &gt; 0
+  <span class="c-blu">for</span>: 10m
+<span class="c-dim">- </span><span class="c-blu">alert</span>: EsadminCannotReachCluster
+  <span class="c-blu">expr</span>: <span class="c-acc">esadmin_poll_up</span> == 0
+  <span class="c-blu">for</span>: 2m</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── INSTALL ───────────────────────── -->
+<section class="section alt" id="install">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">Install</span>
+      <h2>Up and running in a minute.</h2>
+      <p>Pick how you want to run it. Every option ends the same way: a YAML file that lists your clusters, and <code>http://localhost:8080</code>.</p>
+    </div>
+
+    <div class="tabs reveal" role="tablist" aria-label="Install method">
+      <button role="tab" aria-selected="true" aria-controls="p-demo">Try the demo</button>
+      <button role="tab" aria-selected="false" aria-controls="p-bin">Binary</button>
+      <button role="tab" aria-selected="false" aria-controls="p-docker">Docker</button>
+      <button role="tab" aria-selected="false" aria-controls="p-src">From source</button>
+    </div>
+
+    <div class="panel reveal" id="p-demo" role="tabpanel">
+      <div class="install-grid">
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span>bash · Go 1.22+</span><button class="copy" data-copy="c-demo">copy</button></div>
+<pre id="c-demo"><span class="c-dim"># no Elasticsearch needed</span>
+git clone https://github.com/hartfordfive/esadmin
+cd esadmin
+make demo        <span class="c-dim"># two mock clusters + esadmin</span>
+<span class="c-dim"># open http://localhost:8080, Ctrl+C to stop</span></pre>
+        </div>
+        <div class="install-side">
+          <h3>What <code>make demo</code> starts</h3>
+          <ol>
+            <li><code>prod-logs</code> on :9201: a 5-node mock with security on and one unassigned replica, so it shows yellow.</li>
+            <li><code>staging</code> on :9202: a 3-node mock with security off.</li>
+            <li>esadmin, pointed at both with <code>config.demo.yaml</code>.</li>
+          </ol>
+          <p>Have a real cluster? <code>make populate ES_URL=https://es1:9200 ARGS="-a elastic:… -k"</code> fills a test index so every page has something to show.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="p-bin" role="tabpanel" hidden>
+      <div class="install-grid">
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span>bash</span><button class="copy" data-copy="c-bin">copy</button></div>
+<pre id="c-bin">VERSION=0.1.0
+PLATFORM=linux-amd64   <span class="c-dim"># or darwin-arm64, windows-amd64…</span>
+curl -LO https://github.com/hartfordfive/esadmin/releases/download/$VERSION/esadmin-$VERSION-$PLATFORM.tgz
+tar xzf esadmin-$VERSION-$PLATFORM.tgz
+cd esadmin-$VERSION-$PLATFORM
+
+cp config.example.yaml config.yaml   <span class="c-dim"># list your clusters</span>
+./esadmin run -c config.yaml</pre>
+        </div>
+        <div class="install-side">
+          <h3>The smallest config</h3>
+          <div class="term">
+            <div class="term-bar"><i></i><i></i><i></i><span>config.yaml</span></div>
+<pre><span class="c-blu">clusters</span>:
+  - <span class="c-blu">name</span>: local
+    <span class="c-blu">urls</span>: [<span class="c-grn">https://localhost:9200</span>]
+    <span class="c-blu">username</span>: esadmin
+    <span class="c-blu">password</span>: <span class="c-acc">${ES_PASSWORD}</span>
+    <span class="c-blu">tls</span>: { <span class="c-blu">ca_file</span>: ca.pem }</pre>
+          </div>
+          <div class="platforms"><span>linux-amd64</span><span>linux-arm64</span><span>darwin-amd64</span><span>darwin-arm64</span><span>windows-amd64</span><span>windows-arm64</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="p-docker" role="tabpanel" hidden>
+      <div class="install-grid">
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span>bash</span><button class="copy" data-copy="c-docker">copy</button></div>
+<pre id="c-docker">git clone https://github.com/hartfordfive/esadmin && cd esadmin
+make docker     <span class="c-dim"># builds esadmin:latest (distroless)</span>
+
+docker run --rm -p 8080:8080 \
+  -v $PWD/config.yaml:/etc/esadmin/config.yaml:ro \
+  -e ES_PROD_PASSWORD -e CAROL_PASSWORD \
+  esadmin:latest</pre>
+        </div>
+        <div class="install-side">
+          <h3>Inside a container</h3>
+          <p>The container must listen on <code>":8080"</code> instead of loopback, and esadmin requires logins for that. Add an <code>auth:</code> block:</p>
+          <div class="term">
+            <div class="term-bar"><i></i><i></i><i></i><span>config.yaml</span></div>
+<pre><span class="c-blu">listen</span>: <span class="c-grn">":8080"</span>
+<span class="c-blu">auth</span>:
+  <span class="c-blu">users</span>:
+    - <span class="c-blu">username</span>: carol
+      <span class="c-blu">password</span>: <span class="c-acc">${CAROL_PASSWORD}</span>
+      <span class="c-blu">role</span>: admin</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="p-src" role="tabpanel" hidden>
+      <div class="install-grid">
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span>bash · Go 1.22+</span><button class="copy" data-copy="c-src">copy</button></div>
+<pre id="c-src">git clone https://github.com/hartfordfive/esadmin && cd esadmin
+make build      <span class="c-dim"># → bin/esadmin and bin/mockes</span>
+make test       <span class="c-dim"># go vet + unit tests</span>
+./bin/esadmin run -c config.yaml
+
+make release    <span class="c-dim"># 6 platforms + SHA256SUMS in dist/</span></pre>
+        </div>
+        <div class="install-side">
+          <h3>Command line</h3>
+          <div class="term">
+            <div class="term-bar"><i></i><i></i><i></i><span>usage</span></div>
+<pre>esadmin run -c config.yaml [-listen :9090] [-debug]
+esadmin version
+esadmin help</pre>
+          </div>
+          <p>Next: <a href="https://github.com/hartfordfive/esadmin/blob/main/SETUP.md">SETUP.md</a> explains which ES account and privileges to give esadmin.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="tested reveal">
+      <div><b>Elasticsearch 9.3</b>v0.1.0 tested against a local 9.3 cluster in Docker with security on: TLS and a login.</div>
+      <div><b>Mock clusters</b>The bundled <code>cmd/mockes</code>, which answers like 8.15 with security on and off. The screenshots come from it.</div>
+      <div><b>Real 7.x and 8.x clusters</b>The APIs esadmin uses exist there too, but real clusters of those versions haven't been tried yet.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────────────────── FINAL CTA ───────────────────────── -->
+<section class="final">
+  <div class="wrap reveal">
+    <h2>Find the task that's slowing everything down.</h2>
+    <p>Free and open source under the Apache 2.0 license.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="https://github.com/hartfordfive/esadmin">
+        <svg width="17" height="17" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L8 12.6l-4.8 2.5.9-5.4L.2 5.9l5.4-.8z"/></svg>
+        Star on GitHub
+      </a>
+      <a class="btn" href="#install">Install esadmin</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M8 11h16M8 16h11M8 21h16" stroke="#0d0f14" stroke-width="3" stroke-linecap="round"/></svg>
+      esadmin
+    </a>
+    <span>© 2026 Alain Lefebvre · Apache 2.0</span>
+    <div class="links">
+      <a href="https://github.com/hartfordfive/esadmin">GitHub</a>
+      <a href="https://github.com/hartfordfive/esadmin/blob/main/SETUP.md">Setup guide</a>
+      <a href="https://github.com/hartfordfive/esadmin/releases">Releases</a>
+      <a href="https://github.com/hartfordfive/esadmin/issues">Issues</a>
+      <a href="https://github.com/hartfordfive/clickview">clickview</a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="lightbox" id="lightbox">
+  <button class="btn small" type="button" id="lb-close">Close ✕</button>
+  <img id="lb-img" src="" alt="">
+  <p id="lb-cap"></p>
+</dialog>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

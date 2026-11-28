@@ -36,3 +36,7 @@ node_modules/
 *~
 .DS_Store
 dist/
+
+# Product site: the Pages workflow and `make site` copy docs/screenshots/*.png here,
+# so the 13 MB of screenshots are tracked only once.
+/site/assets/screens/*.png

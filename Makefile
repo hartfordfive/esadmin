@@ -1,4 +1,4 @@
-.PHONY: build test run version mock demo screenshots docker clean release populate
+.PHONY: build test run version mock demo screenshots docker clean release populate site site-preview site-publish
 
 BIN := bin/esadmin
 
@@ -31,6 +31,26 @@ demo: build
 # Needs `make demo` running in another terminal and Playwright installed.
 screenshots:
 	node scripts/screenshots.js http://localhost:8080 docs/screenshots
+
+# ---- Product site (site/), deployed to GitHub Pages by .github/workflows/pages.yml
+SITE_PORT ?= 8000
+
+# Copy the current UI screenshots into the site (the Pages workflow does the same).
+site:
+	@cp docs/screenshots/*.png site/assets/screens/
+	@echo "site/ ready ($$(ls site/assets/screens/*.png | wc -l | tr -d ' ') screenshots)"
+
+# Preview the site on http://localhost:8000 (SITE_PORT=9000 to change).
+site-preview: site
+	@echo "site on http://localhost:$(SITE_PORT)  (Ctrl+C to stop)"
+	python3 -m http.server $(SITE_PORT) --bind 127.0.0.1 --directory site
+
+# Publish what is on origin/main, start to finish: checks gh is installed and
+# logged in, turns GitHub Pages on (source: GitHub Actions) if needed, runs the
+# deploy workflow, waits for it and prints the URL. It does not push for you.
+# Pushing changes under site/ or docs/screenshots/ to main also deploys on its own.
+site-publish:
+	@bash scripts/site-publish.sh
 
 docker:
 	docker build --build-arg COMMIT=$(COMMIT)$(DIRTY) --build-arg BUILD_DATE=$(BUILD_DATE) \
