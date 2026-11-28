@@ -45,7 +45,7 @@ The browser never talks to Elasticsearch directly. Everything goes through esadm
 ```
 Browser                         esadmin                              Elasticsearch
   │ POST /api/clusters/prod-logs/tasks/bQta…:5693/cancel
-  │ ───────────────────────────▶ │ cluster read_only?  → 403 if yes
+  │ ───────────────────────────▶ │ operator/admin and not read_only?  → 403 if not
   │                              │ POST _tasks/bQta…:5693/_cancel ───▶ │ cancels the task
   │                              │ esadmin_task_cancellations_total++  │ and its children
   │ ◀─────────────────────────── │ ◀────────────────────────────────── │
@@ -59,13 +59,14 @@ Browser                         esadmin                              Elasticsear
 | URL (hash route) | What it does |
 |---|---|
 | `#/<cluster>/overview` | Health, nodes, indices, docs, store size, pending tasks, heap and disk bars, unassigned shards with an *Explain allocation* button |
-| `#/<cluster>/nodes` | Every node with role letters, heap, RAM, CPU, load, disk (bars turn yellow and red at the 85% and 90% watermarks), version, uptime. Refreshes every 15 s |
+| `#/<cluster>/nodes` | Every node with role letters, heap, RAM, CPU, load, disk (bars turn yellow and red at the 85% and 90% watermarks), version, uptime. Auto-refresh off, 5s, 10s, 30s, 60s or 5m (default from `refresh.nodes`, off unless set) |
 | `#/<cluster>/indices` | Filter and sort, aliases shown as badges, settings/mappings/stats in a pop-up, create, delete (you type the name to confirm), open/close, refresh, flush, force merge, clear cache, set replicas |
 | `#/<cluster>/mappings` | **Flattened mapping**: one row per field with its full dotted path (`http.request.method`), type, key properties (`index=false`, `ignore_above`, `copy_to`, `format`, analyzers...), multi-fields, runtime fields and "in nested" markers. Load an index, an alias or a pattern (`logs-app-*`) to compare indices: a field whose type differs between them is flagged as a **conflict**. Summary cards show field-limit usage. Filter by path or type, export to CSV, view the raw JSON |
-| `#/<cluster>/shards` | Grid of indices × nodes. Filled = primary, outlined = replica, red = unassigned, yellow = initializing, blue = relocating. Can filter to problem indices only |
-| `#/<cluster>/tasks` | **Top-like tasks view**, described below |
+| `#/<cluster>/shards` | Grid of indices × nodes. Filled = primary, outlined = replica, red = unassigned, yellow = initializing, blue = relocating. Can filter to problem indices only. Auto-refresh off, 5s, 10s, 30s, 60s or 5m (default from `refresh.shards`, off unless set) |
+| `#/<cluster>/tasks` | **Top-like tasks view**, described below. Filter by **task type** (search, bulk & writes, reindex/by-query, snapshot, recovery, index admin, cluster admin, monitoring) and by exact action, both with live counts; a `*` in the text box matches actions as a glob (`*byquery*`). Filters stay set across refreshes |
 | `#/<cluster>/search` | Pick an index or alias, write a Lucene query string, see `_source` as a table, click a row for the full JSON |
-| `#/<cluster>/console` | Method + path + JSON body, highlighted response, status and timing, built-in examples, history (kept in the browser) |
+| `#/<cluster>/settings` | **Cluster settings**: every transient and persistent setting with its effective value and source (transient wins over persistent, overridden values shown underneath), optional defaults, filter by name/value or source, raw JSON. Read-only |
+| `#/<cluster>/console` | **Tabs**: each one keeps its own method, path, JSON body and last response. Add with **+**, close with **×**, double-click to rename; tabs are saved in the browser. Highlighted response, status and timing, built-in examples, shared history. On page load only a GET/HEAD tab is re-sent, never a write |
 | `#/<cluster>/snapshots` | Repositories, their snapshots (state, duration, failed shards), create, restore (with rename), delete |
 | `/metrics` | Prometheus metrics |
 | `/healthz` | Liveness probe |
@@ -88,12 +89,23 @@ Browser                         esadmin                              Elasticsear
 See [`config.example.yaml`](config.example.yaml) for every option. The main ones:
 
 ```yaml
-listen: ":8080"
-auth:                      # optional basic auth for the UI/API (/metrics and /healthz stay open)
-  username: admin
-  password: ${ESADMIN_PASSWORD}
+listen: "127.0.0.1:8080"   # default; any other address requires auth (see Security)
+auth:                      # esadmin login: one entry per person, each with a role
+  users:
+    - { username: carol, password_file: /etc/esadmin/users/carol, role: admin }
+    - { username: alice, password: ${ALICE_PASSWORD}, role: operator }
+    - { username: dan,   password: ${DAN_PASSWORD},   role: viewer }
+  # protect_metrics: true  # also ask for a login on /metrics (/healthz always stays open)
+server:
+  # tls_cert_file: /etc/esadmin/tls.crt   # serve HTTPS
+  # tls_key_file:  /etc/esadmin/tls.key
+  # allowed_hosts: [esadmin.example.com]  # Host names browsers use (blocks DNS rebinding)
+  max_body_mb: 10          # biggest request body the console may send
 tasks:
   refresh_interval: 10s
+refresh:                   # Nodes/Shards auto-refresh: off, 5s, 10s, 30s, 60s or 5m (default off)
+  nodes: off
+  shards: 30s
 metrics:
   interval: 30s            # how often clusters are polled for /metrics
   long_task_threshold: 5m  # tasks longer than this count as long running
@@ -104,6 +116,7 @@ clusters:
     urls: [https://es1:9200, https://es2:9200]   # round-robin, fails over on connection errors
     username: esadmin
     password: ${ES_PROD_PASSWORD}                 # ${VAR} is read from the environment
+    # password_file: /etc/esadmin/prod.password   # or read it from a file
     # api_key: ${ES_API_KEY}                      # alternative to username/password
     read_only: false       # true blocks every write from the UI
     timeout: 30s
@@ -114,9 +127,11 @@ clusters:
 
 **`read_only: true`** lets through only GET/HEAD and POSTs to read endpoints (`_search`, `_count`, `_msearch`, `_sql`, `_esql`, `_field_caps`...). Deletes, closes, settings changes and task cancels get a 403. The UI shows a *read-only* badge and disables the write buttons.
 
-### Elasticsearch privileges
+### Elasticsearch account and privileges
 
-For a read-only user: cluster `monitor`, and indices `monitor` + `view_index_metadata` (+ `read` to use Search) on `*`. To cancel tasks and manage indices/snapshots, add `manage` (cluster) and `manage`/`delete_index` (indices), or use a broader role.
+**[SETUP.md](SETUP.md)** explains which kind of ES account to give esadmin and which privileges, with ready-to-paste roles for three kinds of users: read-only, a support team, and senior admins. In short, the smallest useful role is cluster `monitor` + `monitor_snapshot`, and index `monitor`, `view_index_metadata` and `read` on `*`. More privileges let esadmin do more, and carry more risk.
+
+Click your name in the top-right corner to see who esadmin is logged in as on the current cluster, with its roles, role mappings and privileges.
 
 ---
 
@@ -203,7 +218,7 @@ Example alerts, mixing both sources:
 
 ## Screenshots
 
-These were taken with headless Chromium against the bundled mock cluster (`cmd/mockes`), so the data is made up but realistic. To take them again: run `make demo`, then `make screenshots`.
+These were taken with headless Chromium against the bundled mock cluster (`cmd/mockes`), so the data is made up but realistic. To take them again: run `make demo`, then `make screenshots`. To retake only some, filter by name: `ONLY=11-console make screenshots`.
 
 | | |
 |---|---|
@@ -215,6 +230,8 @@ These were taken with headless Chromium against the bundled mock cluster (`cmd/m
 | **REST console**<br>![](docs/screenshots/11-console.png) | **Snapshots**<br>![](docs/screenshots/12-snapshots.png) |
 | **Read-only cluster (write buttons disabled)**<br>![](docs/screenshots/13-readonly-cluster.png) | **/metrics**<br>![](docs/screenshots/14-metrics.png) |
 | **Mappings: one index, flattened**<br>![](docs/screenshots/15-mappings-index.png) | **Mappings: pattern with a type conflict**<br>![](docs/screenshots/16-mappings-pattern-conflicts.png) |
+| **Cluster settings (transient, persistent, defaults)**<br>![](docs/screenshots/17-cluster-settings.png) | **Tasks filtered by type (Bulk & writes)**<br>![](docs/screenshots/18-tasks-type-filter.png) |
+| **Who am I: roles, role mappings, privileges**<br>![](docs/screenshots/19-whoami.png) | |
 
 ---
 
@@ -227,11 +244,25 @@ internal/config             YAML loading, ${ENV} expansion, validation
 internal/es                 tiny ES HTTP client (auth, TLS, failover, timing)
 internal/tasks              _tasks parsing, parent→child tree, summary (+ tests)
 internal/metrics            background poller + Prometheus collector
-internal/server             routes: UI, proxy, tasks API, read-only guard, basic auth
+internal/server             routes: UI, proxy, tasks API; security.go: login, roles, CSRF, headers
 web/static                  index.html, app.js, style.css (embedded)
 cmd/mockes                  fake Elasticsearch for demos/screenshots/UI work
 scripts/screenshots.js      Playwright script that captures every page
 ```
+
+## Test data
+
+[`scripts/populate.sh`](scripts/populate.sh) fills a dummy index on a real cluster so the Indices, Mappings, Search and Shards pages have something to show. It needs only bash and curl (the stock macOS bash works).
+
+```bash
+make populate                                              # 1000 orders into esadmin-test on http://localhost:9200
+make populate ES_URL=https://es1:9200 ARGS="-n 50000 -a elastic:changeme -k"
+scripts/populate.sh -i orders-demo -n 20000 -s 1 -r 0      # pick index, count, shards, replicas
+ES_API_KEY=... scripts/populate.sh -u https://es1:9200     # API key instead of user:password
+scripts/populate.sh --recreate                             # delete the index first, then load
+```
+
+Each document is an "order": timestamp over the last 30 days, status, channel, payment method, totals, client IP, tags, a `customer` object with a `geo_point`, and a `nested` list of `items`. The index is created with an explicit mapping, so field types are exact. Running it again adds more documents with new order ids, unless you pass `--recreate`. Run `scripts/populate.sh -h` for every option.
 
 ## Command line
 
@@ -296,11 +327,24 @@ To build only some platforms: `make release PLATFORMS="linux/amd64 darwin/arm64"
 
 Needs Go 1.22 or later (it uses the method and wildcard patterns of `net/http.ServeMux`). It was written against the Elasticsearch 8.x REST API and, so far, tested only against the bundled mock (`cmd/mockes`). The APIs it uses also exist in 7.x, but that has not been tried.
 
-## Security notes
+## Security
 
-- esadmin holds the ES credentials, and anyone who can open the UI can use them. Turn on `auth:`, put it behind your SSO proxy, or bind it to localhost.
-- Use `read_only: true` and an ES user with only `monitor` privileges for clusters where you only want to look.
-- Every task cancel is logged (`task cancel cluster=… task=… remote=…`) and counted in `esadmin_task_cancellations_total`.
+esadmin holds the Elasticsearch credentials, so anyone who can use esadmin can use them. It protects them like this:
+
+| Threat | What esadmin does |
+|---|---|
+| Someone else on the network opens esadmin | Listens on `127.0.0.1` by default. Refuses to start on any other address without `auth:` (override: `insecure_allow_no_auth: true`, only behind an authenticating proxy). |
+| Password guessing | 10 failed logins from one IP in 5 minutes → that IP gets `429` for 5 minutes. Passwords must be 12+ characters. |
+| A support person deletes an index | Per-person roles: `viewer`, `operator`, `admin` (see [SETUP.md](SETUP.md)). `read_only: true` per cluster. |
+| A malicious web page makes your browser call esadmin (CSRF) | Every change needs an `X-Esadmin-Request` header, which other sites cannot send. `Origin` and `Sec-Fetch-Site` are checked too. |
+| DNS rebinding | Only answers to expected `Host` names (`localhost` by default, `server.allowed_hosts` otherwise). |
+| Script injection / clickjacking | Strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, no caching of API answers. ES answers are always sent as JSON or text, never HTML. |
+| Path tricks in the console (`../`) | Rejected with 400. Unknown HTTP methods get 405. Request bodies are capped (`server.max_body_mb`). |
+| Snooping | HTTPS with `server.tls_cert_file`, TLS 1.2+ to and from Elasticsearch, no redirects followed, credentials refused inside cluster URLs. |
+| Secrets in the YAML | `password_file` / `api_key_file`, or `${VAR}` from the environment. Unknown YAML keys are errors, so a typo cannot silently turn a protection off. |
+| "Who did that?" | Every write, refusal and task cancel is logged with the user, role, cluster, path and IP (`audit: write`, `audit: refused`, `audit: task cancel`). |
+
+**Breaking changes in this version:** the default `listen` is now `127.0.0.1:8080` (was `:8080`); a non-loopback `listen` without `auth:` refuses to start; unknown keys in the YAML are errors; esadmin passwords need 12+ characters. The old single `auth.username`/`password` still works and becomes an `admin` user.
 
 ## License
 

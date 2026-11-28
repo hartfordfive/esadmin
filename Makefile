@@ -1,4 +1,4 @@
-.PHONY: build test run version mock demo screenshots docker clean release
+.PHONY: build test run version mock demo screenshots docker clean release populate
 
 BIN := bin/esadmin
 
@@ -25,7 +25,7 @@ run: build
 # Two fake clusters + esadmin on :8080, no Elasticsearch needed.
 demo: build
 	./bin/mockes -listen :9201 -name prod-logs -yellow & \
-	./bin/mockes -listen :9202 -name staging -nodes 3 -seed 7 & \
+	./bin/mockes -listen :9202 -name staging -nodes 3 -seed 7 -security=false & \
 	./$(BIN) run -c config.demo.yaml
 
 # Needs `make demo` running in another terminal and Playwright installed.
@@ -60,6 +60,13 @@ release:
 	done
 	@cd dist && { command -v sha256sum >/dev/null && sha256sum *.tgz || shasum -a 256 *.tgz; } > SHA256SUMS
 	@ls -lh dist
+
+# Fill a dummy index with test data on a real cluster (bash + curl only).
+#   make populate                                   # 1000 docs into esadmin-test on localhost:9200
+#   make populate ES_URL=https://es1:9200 ARGS="-n 50000 -a elastic:changeme -k"
+ES_URL ?= http://localhost:9200
+populate:
+	ES_URL=$(ES_URL) bash scripts/populate.sh $(ARGS)
 
 clean:
 	rm -rf bin dist

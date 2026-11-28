@@ -56,18 +56,19 @@ type task struct {
 func (t *task) key() string { return fmt.Sprintf("%s:%d", t.Node, t.ID) }
 
 type mock struct {
-	mu      sync.Mutex
-	name    string
-	uuid    string
-	yellow  bool
-	rnd     *rand.Rand
-	nodes   []*node
-	indices map[string]*index
-	aliases [][3]string
-	tasks   map[string]*task
-	nextID  int64
-	started time.Time
-	version string
+	mu       sync.Mutex
+	name     string
+	uuid     string
+	yellow   bool
+	rnd      *rand.Rand
+	nodes    []*node
+	indices  map[string]*index
+	aliases  [][3]string
+	tasks    map[string]*task
+	nextID   int64
+	started  time.Time
+	version  string
+	security bool
 }
 
 func main() {
@@ -77,9 +78,11 @@ func main() {
 	yellow := flag.Bool("yellow", false, "leave one replica unassigned (yellow health)")
 	seed := flag.Int64("seed", 42, "random seed")
 	version := flag.String("version", "8.15.3", "reported Elasticsearch version")
+	security := flag.Bool("security", true, "answer the _security APIs as a cluster with security on (a support-team account from LDAP)")
 	flag.Parse()
 
 	m := newMock(*name, *nNodes, *yellow, *seed, *version)
+	m.security = *security
 	go m.churn()
 	log.Printf("mock elasticsearch %q on %s", *name, *listen)
 	log.Fatal(http.ListenAndServe(*listen, m))
@@ -320,7 +323,7 @@ func (m *mock) route(r *http.Request, p []string) (any, int) {
 	case p[0] == "_cluster" && len(p) > 1 && p[1] == "pending_tasks":
 		return obj{"tasks": []obj{}}, 200
 	case p[0] == "_cluster" && len(p) > 1 && p[1] == "settings":
-		return obj{"persistent": obj{"cluster": obj{"routing": obj{"allocation": obj{"disk": obj{"watermark": obj{"high": "90%"}}}}}}, "transient": obj{}}, 200
+		return m.clusterSettings(r), 200
 	case p[0] == "_cat" && len(p) > 1:
 		return m.cat(p[1:], r)
 	case p[0] == "_nodes":
@@ -334,6 +337,8 @@ func (m *mock) route(r *http.Request, p []string) (any, int) {
 		return obj{"cluster_name": m.name, "nodes": nodes}, 200
 	case p[0] == "_tasks":
 		return m.tasksAPI(r, p)
+	case p[0] == "_security":
+		return m.securityAPI(r, p)
 	case p[0] == "_snapshot":
 		return m.snapshotAPI(r, p)
 	case p[0] == "_aliases" || p[0] == "_alias":
@@ -930,4 +935,170 @@ func concreteIndex(pattern string) string {
 		return "products-v3"
 	}
 	return pattern
+}
+
+// clusterSettings mimics GET _cluster/settings, with flat_settings and include_defaults.
+func (m *mock) clusterSettings(r *http.Request) obj {
+	persistent := obj{
+		"action.auto_create_index":                              "false",
+		"cluster.routing.allocation.disk.watermark.low":         "85%",
+		"cluster.routing.allocation.disk.watermark.high":        "90%",
+		"cluster.routing.allocation.disk.watermark.flood_stage": "95%",
+		"cluster.routing.allocation.node_concurrent_recoveries": "4",
+		"cluster.max_shards_per_node":                           "1500",
+		"indices.recovery.max_bytes_per_sec":                    "200mb",
+		"search.max_buckets":                                    "65536",
+		"ingest.geoip.downloader.enabled":                       "false",
+		"xpack.monitoring.collection.enabled":                   "true",
+		"cluster.routing.allocation.awareness.attributes":       "zone",
+	}
+	transient := obj{
+		"cluster.routing.allocation.enable":         "primaries",
+		"indices.recovery.max_bytes_per_sec":        "500mb",
+		"logger.org.elasticsearch.indices.recovery": "DEBUG",
+	}
+	if m.name != "prod-logs" {
+		transient = obj{}
+	}
+	out := obj{"persistent": persistent, "transient": transient}
+	if r.URL.Query().Get("include_defaults") == "true" {
+		out["defaults"] = obj{
+			"cluster.routing.allocation.disk.watermark.low":           "85%",
+			"cluster.routing.allocation.disk.watermark.high":          "90%",
+			"cluster.routing.allocation.disk.watermark.flood_stage":   "95%",
+			"cluster.routing.allocation.enable":                       "all",
+			"cluster.routing.allocation.node_concurrent_recoveries":   "2",
+			"cluster.routing.allocation.cluster_concurrent_rebalance": "2",
+			"cluster.routing.rebalance.enable":                        "all",
+			"cluster.max_shards_per_node":                             "1000",
+			"cluster.name":                                            m.name,
+			"indices.recovery.max_bytes_per_sec":                      "40mb",
+			"indices.breaker.total.limit":                             "95%",
+			"indices.breaker.request.limit":                           "60%",
+			"indices.breaker.fielddata.limit":                         "40%",
+			"indices.memory.index_buffer_size":                        "10%",
+			"indices.query.bool.max_clause_count":                     "4096",
+			"search.max_buckets":                                      "65536",
+			"search.default_search_timeout":                           "-1",
+			"thread_pool.search.size":                                 "13",
+			"thread_pool.write.size":                                  "8",
+			"action.destructive_requires_name":                        "true",
+			"discovery.seed_hosts":                                    []string{"es-master-1", "es-master-2", "es-master-3"},
+			"network.host":                                            "_site_",
+			"http.max_content_length":                                 "100mb",
+			"xpack.security.enabled":                                  "true",
+			"xpack.monitoring.collection.enabled":                     "false",
+		}
+	}
+	if r.URL.Query().Get("flat_settings") != "true" {
+		for k, v := range out {
+			out[k] = nestSettings(v.(obj))
+		}
+	}
+	return out
+}
+
+// nestSettings turns {"a.b.c": 1} into {"a": {"b": {"c": 1}}}.
+func nestSettings(flat obj) obj {
+	out := obj{}
+	for k, v := range flat {
+		cur := out
+		parts := strings.Split(k, ".")
+		for _, p := range parts[:len(parts)-1] {
+			next, ok := cur[p].(obj)
+			if !ok {
+				next = obj{}
+				cur[p] = next
+			}
+			cur = next
+		}
+		cur[parts[len(parts)-1]] = v
+	}
+	return out
+}
+
+// ---- security: the account esadmin logs in as ----
+
+// The demo account is a support-team member who logs in through LDAP: the
+// "support-team" role mapping gives it the esadmin_support role.
+var mockRoles = obj{
+	"esadmin_support": obj{
+		"cluster":      []string{"monitor", "monitor_snapshot", "cancel_task"},
+		"indices":      []obj{{"names": []string{"*"}, "privileges": []string{"monitor", "view_index_metadata", "read", "maintenance"}, "allow_restricted_indices": false}},
+		"applications": []obj{}, "run_as": []string{}, "metadata": obj{"team": "support"}, "transient_metadata": obj{"enabled": true},
+	},
+	"viewer": obj{
+		"cluster":      []string{"monitor"},
+		"indices":      []obj{{"names": []string{"*"}, "privileges": []string{"monitor", "view_index_metadata", "read"}, "allow_restricted_indices": false}},
+		"applications": []obj{}, "run_as": []string{}, "metadata": obj{"_reserved": true}, "transient_metadata": obj{"enabled": true},
+	},
+}
+
+var mockMappings = obj{
+	"support-team": obj{"enabled": true, "roles": []string{"esadmin_support"},
+		"rules": obj{"all": []obj{{"field": obj{"realm.name": "corp-ldap"}}, {"field": obj{"groups": "cn=es-support,ou=groups,dc=example,dc=com"}}}}, "metadata": obj{}},
+	"everyone-can-look": obj{"enabled": true, "roles": []string{"viewer"},
+		"rules": obj{"field": obj{"realm.name": "corp-ldap"}}, "metadata": obj{}},
+	"senior-admins": obj{"enabled": true, "roles": []string{"superuser"},
+		"rules": obj{"field": obj{"groups": "cn=es-admins,ou=groups,dc=example,dc=com"}}, "metadata": obj{}},
+}
+
+func (m *mock) securityAPI(r *http.Request, p []string) (any, int) {
+	if !m.security {
+		return errResp(500, "security_exception", "Security must be explicitly enabled when using a [basic] license. Enable security by setting [xpack.security.enabled] to [true] in the elasticsearch.yml file and restart the node.")
+	}
+	rest := strings.Join(p[1:], "/")
+	switch {
+	case rest == "_authenticate":
+		return obj{"username": "jdoe", "full_name": "Jane Doe", "email": "jdoe@example.com", "enabled": true,
+			"roles": []string{"esadmin_support", "viewer"}, "metadata": obj{"ldap_dn": "uid=jdoe,ou=people,dc=example,dc=com", "ldap_groups": []string{"cn=es-support,ou=groups,dc=example,dc=com"}},
+			"authentication_realm": obj{"name": "corp-ldap", "type": "ldap"}, "lookup_realm": obj{"name": "corp-ldap", "type": "ldap"},
+			"authentication_type": "realm"}, 200
+	case rest == "user/_privileges":
+		return obj{"cluster": []string{"cancel_task", "monitor", "monitor_snapshot"}, "global": []obj{},
+			"indices":      []obj{{"names": []string{"*"}, "privileges": []string{"maintenance", "monitor", "read", "view_index_metadata"}, "allow_restricted_indices": false}},
+			"applications": []obj{}, "run_as": []string{}}, 200
+	case rest == "user/_has_privileges":
+		var req struct {
+			Cluster []string `json:"cluster"`
+			Index   []struct {
+				Names      []string `json:"names"`
+				Privileges []string `json:"privileges"`
+			} `json:"index"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		have := map[string]bool{"monitor": true, "monitor_snapshot": true, "cancel_task": true,
+			"read": true, "view_index_metadata": true, "maintenance": true}
+		cl := obj{}
+		all := true
+		for _, c := range req.Cluster {
+			cl[c] = have[c]
+			all = all && have[c]
+		}
+		ix := obj{}
+		for _, i := range req.Index {
+			for _, n := range i.Names {
+				pr := obj{}
+				for _, x := range i.Privileges {
+					pr[x] = have[x]
+					all = all && have[x]
+				}
+				ix[n] = pr
+			}
+		}
+		return obj{"username": "jdoe", "has_all_requested": all, "cluster": cl, "index": ix, "application": obj{}}, 200
+	case len(p) == 2 && p[1] == "role":
+		return mockRoles, 200
+	case len(p) == 3 && p[1] == "role":
+		out := obj{}
+		for _, n := range strings.Split(p[2], ",") {
+			if v, ok := mockRoles[n]; ok {
+				out[n] = v
+			}
+		}
+		return out, 200
+	case p[1] == "role_mapping":
+		return mockMappings, 200
+	}
+	return errResp(400, "illegal_argument_exception", "mock does not implement _security/"+rest)
 }

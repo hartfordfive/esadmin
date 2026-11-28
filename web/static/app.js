@@ -15,7 +15,11 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const main = () => $("#main");
-const readOnly = () => !!state.cluster?.read_only;
+// What the signed-in user may do here. The server enforces the same rules;
+// the UI only greys out buttons that would be refused.
+const role = () => state.config?.role || "viewer";
+const readOnly = () => !!state.cluster?.read_only || role() !== "admin";
+const canCancel = () => !state.cluster?.read_only && (role() === "admin" || role() === "operator");
 
 function fmtNum(n) {
   if (n === null || n === undefined || n === "") return "–";
@@ -88,7 +92,9 @@ class ApiError extends Error {
 }
 
 async function raw(method, url, body) {
-  const opts = { method, headers: {} };
+  // The custom header proves the request comes from this page: the server
+  // refuses changes without it, which blocks cross-site request forgery.
+  const opts = { method, headers: { "X-Esadmin-Request": "1" }, credentials: "same-origin" };
   if (body !== undefined && body !== null && body !== "") {
     opts.body = typeof body === "string" ? body : JSON.stringify(body);
     opts.headers["Content-Type"] = "application/json";
@@ -202,18 +208,160 @@ async function route() {
   state.page = page;
   $("#cluster").value = c.name;
   $("#cluster-ro").hidden = !c.read_only;
-  $$("#nav a").forEach((a) => {
+  $$("#nav a[data-page]").forEach((a) => {
     a.href = `#/${encodeURIComponent(c.name)}/${a.dataset.page}`;
     a.classList.toggle("active", a.dataset.page === page);
   });
   document.title = `${PAGES[page].title} · ${c.name} · esadmin`;
-  if (changedCluster) refreshHealthPill();
+  if (changedCluster) { refreshHealthPill(); refreshWhoami(); }
   main().innerHTML = `<div class="loading">Loading…</div>`;
   try {
     await PAGES[page].render(main(), query);
   } catch (e) {
     main().innerHTML = `<div class="page-head"><h1>${esc(PAGES[page].title)}</h1></div><div class="err-box">${esc(e.message)}</div>`;
   }
+}
+
+// ---------------------------------------------------------------- who am I
+
+const ROLE_HELP = {
+  admin: "everything the Elasticsearch account allows",
+  operator: "read everything, cancel tasks, refresh / flush / clear cache, retry failed shards",
+  viewer: "read only: look and search, change nothing",
+};
+
+// esAccount asks Elasticsearch who esadmin is logged in as on this cluster.
+// security: "on", "off" (security disabled) or "error" (anything else).
+async function esAccount(cluster) {
+  const r = await raw("GET", `/api/clusters/${encodeURIComponent(cluster)}/es/_security/_authenticate`);
+  if (r.ok) return { security: "on", me: r.data };
+  const why = new ApiError(r.status, r.data).message;
+  return { security: /security.*(must be|is not) .*enabled|security is disabled|xpack\.security\.enabled/i.test(why) ? "off" : "error", why };
+}
+
+async function refreshWhoami() {
+  const name = state.cluster.name;
+  const ui = state.config.user;
+  $("#whoami-name").textContent = ui || "…";
+  $("#whoami-sub").textContent = ui ? `· ${role()}` : "";
+  const a = await esAccount(name).catch((e) => ({ security: "error", why: e.message }));
+  if (state.cluster.name !== name) return; // user switched cluster meanwhile
+  state.esAccount = a;
+  const es = a.security === "on" ? a.me.username : a.security === "off" ? "no ES security" : "ES user unknown";
+  if (ui) {
+    $("#whoami-sub").textContent = `· ${role()} · ES: ${es}`;
+  } else {
+    $("#whoami-name").textContent = es;
+    $("#whoami-sub").textContent = "";
+  }
+  $("#whoami").title = "Click to see roles, role mappings and privileges";
+}
+
+// What each esadmin feature needs from Elasticsearch, checked with
+// _has_privileges against all indices ("*").
+const FEATURE_CHECKS = [
+  { what: "Overview, nodes, shards, tasks, cluster settings (view)", cluster: ["monitor"] },
+  { what: "Index list, sizes and stats", index: ["monitor"] },
+  { what: "Mappings and index settings", index: ["view_index_metadata"] },
+  { what: "Search page and read requests in the console", index: ["read"] },
+  { what: "List snapshots and repositories", cluster: ["monitor_snapshot"] },
+  { what: "Cancel tasks", cluster: ["cancel_task"] },
+  { what: "Refresh and flush indices", index: ["maintenance"] },
+  { what: "Create, close, open indices, clear caches, change index settings", index: ["manage"] },
+  { what: "Delete indices", index: ["delete_index"] },
+  { what: "Write documents (console, bulk)", index: ["write"] },
+  { what: "Take snapshots", cluster: ["create_snapshot"] },
+  { what: "Change cluster settings, reroute shards", cluster: ["manage"] },
+  { what: "Everything, including users and roles", cluster: ["all"] },
+];
+
+async function featureCheck() {
+  const cluster = [...new Set(FEATURE_CHECKS.flatMap((f) => f.cluster || []))];
+  const index = [...new Set(FEATURE_CHECKS.flatMap((f) => f.index || []))];
+  const ask = (cl) => es("POST", "_security/user/_has_privileges", { cluster: cl, index: [{ names: ["*"], privileges: index }] });
+  let r;
+  try { r = await ask(cluster); } catch (e) {
+    // Older versions do not know every privilege name: retry with the
+    // ones that have existed for a long time.
+    r = await ask(cluster.filter((c) => ["monitor", "manage", "create_snapshot", "all"].includes(c)));
+  }
+  const has = (f) => {
+    const vals = [...(f.cluster || []).map((c) => r.cluster?.[c]), ...(f.index || []).map((i) => r.index?.["*"]?.[i])];
+    return vals.some((v) => v === undefined) ? null : vals.every(Boolean);
+  };
+  return FEATURE_CHECKS.map((f) => ({ ...f, ok: has(f) }));
+}
+
+const chips = (xs) => (xs?.length ? xs.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ") : `<span class="muted">none</span>`);
+const deny = (e) => `<p class="muted small">Not shown: ${esc(e.message)}. Reading this needs the <code>read_security</code> cluster privilege (or <code>manage_security</code>).</p>`;
+
+// A role mapping applies to us when it grants one of our roles. ES does not
+// say which mapping matched, so this is "mappings that grant your roles".
+function mappingsFor(all, myRoles) {
+  return Object.entries(all || {}).filter(([, m]) => (m.roles || []).some((x) => myRoles.includes(x)) || (m.role_templates || []).length);
+}
+
+async function showWhoami() {
+  const c = state.cluster;
+  const ui = state.config.user;
+  let body = `<h4>esadmin</h4><dl class="kv">`;
+  body += ui
+    ? `<dt>Signed in as</dt><dd><b>${esc(ui)}</b></dd><dt>esadmin role</dt><dd><span class="chip">${esc(role())}</span> ${esc(ROLE_HELP[role()] || "")}</dd>`
+    : `<dt>Signed in as</dt><dd>nobody (no esadmin login configured; local use only)</dd><dt>esadmin role</dt><dd><span class="chip">admin</span> ${esc(ROLE_HELP.admin)}</dd>`;
+  if (c.read_only) body += `<dt>This cluster</dt><dd><span class="pill pill-ro">read-only</span> changes are refused whatever the role</dd>`;
+  body += `</dl><p class="muted small">esadmin can never do more than the Elasticsearch account below allows. Its own role only narrows that down.</p>`;
+  body += `<h4>Elasticsearch account on ${esc(c.name)}</h4><div id="who-es"><div class="loading">Loading…</div></div>`;
+  modal({ title: "Who am I", body, buttons: [{ label: "Close" }] });
+
+  const box = $("#who-es");
+  const a = await esAccount(c.name).catch((e) => ({ security: "error", why: e.message }));
+  if (a.security === "off") {
+    box.innerHTML = `<p>Security is <b>disabled</b> on this cluster, so there are no users or roles: anyone who reaches it can do anything. Protect it with <code>xpack.security.enabled: true</code>.</p>`;
+    return;
+  }
+  if (a.security === "error") { box.innerHTML = `<p class="err-box">Could not ask Elasticsearch who we are: ${esc(a.why)}</p>`; return; }
+  const me = a.me;
+  const realm = me.authentication_realm || {};
+  const myRoles = me.roles || [];
+  let h = `<dl class="kv">
+    <dt>User</dt><dd><b>${esc(me.username)}</b>${me.full_name ? " · " + esc(me.full_name) : ""}</dd>
+    <dt>Logged in via</dt><dd>${me.api_key ? `API key <b>${esc(me.api_key.name || me.api_key.id)}</b> · ` : me.authentication_type && me.authentication_type !== "realm" ? esc(me.authentication_type) + " · " : ""}realm <code>${esc(realm.name)}</code> (${esc(realm.type)})</dd>
+    <dt>Roles</dt><dd>${chips(myRoles)}</dd>
+  </dl>`;
+  h += `<h4>What this Elasticsearch account allows in esadmin</h4><div id="who-feat"><div class="loading">Checking…</div></div>`;
+  h += `<h4>Effective privileges</h4><div id="who-priv"><div class="loading">Loading…</div></div>`;
+  h += `<h4>Role mappings that grant these roles</h4><div id="who-map"><div class="loading">Loading…</div></div>`;
+  h += `<h4>Role definitions</h4><div id="who-roles"><div class="loading">Loading…</div></div>`;
+  box.innerHTML = h;
+
+  featureCheck().then((rows) => {
+    $("#who-feat").innerHTML = `<table class="feat"><tbody>${rows.map((r) => `<tr>
+      <td class="${r.ok === true ? "yes" : r.ok === false ? "no" : "muted"}">${r.ok === true ? "✓" : r.ok === false ? "✗" : "?"}</td>
+      <td>${esc(r.what)}</td>
+      <td class="muted small">${[...(r.cluster || []).map((x) => "cluster: " + x), ...(r.index || []).map((x) => "index *: " + x)].map(esc).join(", ")}</td></tr>`).join("")}</tbody></table>
+      <p class="muted small">✓ allowed on all indices · ✗ not allowed (it may still be allowed on some indices, see below) · ? this Elasticsearch version does not know the privilege.</p>`;
+  }).catch((e) => { $("#who-feat").innerHTML = `<p class="muted small">Could not check: ${esc(e.message)}</p>`; });
+
+  get("_security/user/_privileges").then((p) => {
+    const idx = (p.indices || []).map((i) => `<tr><td>${chips(i.names)}</td><td>${chips(i.privileges)}</td><td class="small muted">${i.field_security || i.query ? "field / document level security" : ""}</td></tr>`).join("");
+    $("#who-priv").innerHTML = `<dl class="kv"><dt>Cluster</dt><dd>${chips(p.cluster)}</dd>${p.run_as?.length ? `<dt>Run as</dt><dd>${chips(p.run_as)}</dd>` : ""}</dl>
+      <table class="feat"><thead><tr><th>Indices</th><th>Privileges</th><th></th></tr></thead><tbody>${idx || `<tr><td colspan="3" class="muted">no index privileges</td></tr>`}</tbody></table>`;
+  }).catch((e) => { $("#who-priv").innerHTML = `<p class="muted small">Could not read: ${esc(e.message)}</p>`; });
+
+  get("_security/role_mapping").then((all) => {
+    const ms = mappingsFor(all, myRoles);
+    $("#who-map").innerHTML = ms.length
+      ? ms.map(([n, m]) => `<details><summary><b>${esc(n)}</b> → ${chips(m.roles || ["(role templates)"])}${m.enabled === false ? ' <span class="muted">(disabled)</span>' : ""}</summary><pre class="json">${jsonHTML(m.rules)}</pre></details>`).join("")
+      : `<p class="muted small">None. ${realm.type === "native" || realm.type === "file" || me.api_key ? "This account's roles are assigned directly (native/file user or API key), not through mappings." : "No role mapping grants these roles."}</p>`;
+  }).catch((e) => { $("#who-map").innerHTML = deny(e); });
+
+  (myRoles.length ? get(`_security/role/${myRoles.map(encodeURIComponent).join(",")}`) : Promise.resolve({})).then((roles) => {
+    const names = Object.keys(roles);
+    const missing = myRoles.filter((r) => !names.includes(r));
+    $("#who-roles").innerHTML = names.map((n) => `<details><summary><b>${esc(n)}</b> · cluster ${chips(roles[n].cluster)}</summary><pre class="json">${jsonHTML(roles[n])}</pre></details>`).join("")
+      + (missing.length ? `<p class="muted small">Not returned: ${missing.map(esc).join(", ")} (built-in roles such as <code>superuser</code> are only listed by recent versions).</p>` : "")
+      || `<p class="muted small">No roles.</p>`;
+  }).catch((e) => { $("#who-roles").innerHTML = deny(e); });
 }
 
 async function refreshHealthPill() {
@@ -300,6 +448,33 @@ async function renderOverview(el) {
   };
 }
 
+// Auto-refresh picker for the Nodes and Shards pages: off, 5s, 10s, 30s, 60s, 5m.
+// The default comes from the YAML config (refresh.nodes / refresh.shards);
+// a choice made in the UI is kept until the page is reloaded.
+const REFRESH_CHOICES = [0, 5, 10, 30, 60, 300];
+const pageRefresh = {};
+function refreshControl(page) {
+  if (!(page in pageRefresh)) {
+    const def = Number(state.config[`${page}_refresh_seconds`]) || 0;
+    pageRefresh[page] = REFRESH_CHOICES.includes(def) ? def : 0;
+  }
+  const v = pageRefresh[page];
+  return `<label class="check">auto-refresh <select id="${page}-every">${REFRESH_CHOICES.map((s) =>
+    `<option value="${s}" ${s === v ? "selected" : ""}>${s === 0 ? "off" : s < 60 ? s + "s" : s === 60 ? "60s" : s / 60 + "m"}</option>`).join("")}</select></label>`;
+}
+// Call after the page HTML is in place. reload() is awaited; ticks never overlap.
+function startAutoRefresh(page, reload) {
+  let last = Date.now(), busy = false;
+  $(`#${page}-every`).onchange = (e) => { pageRefresh[page] = Number(e.target.value); last = Date.now(); };
+  every(1000, async () => {
+    const secs = pageRefresh[page];
+    if (!secs || busy || Date.now() - last < secs * 1000) return;
+    busy = true;
+    try { await reload(); } catch (_) { /* the next tick tries again */ }
+    finally { busy = false; last = Date.now(); }
+  });
+}
+
 // ---------------------------------------------------------------- nodes
 
 async function renderNodes(el) {
@@ -320,11 +495,11 @@ async function renderNodes(el) {
     ], rows, { sortKey: "name" });
     $("#nodes-updated").textContent = "updated " + new Date().toLocaleTimeString();
   };
-  el.innerHTML = pageHead("Nodes", `<span class="muted small" id="nodes-updated"></span><button id="nodes-refresh">↻ Refresh</button>`) +
-    `<div id="nodes-table"></div><p class="muted small">Roles: c cold · d data · h hot · i ingest · l ml · m master · r remote client · s content · t transform · w warm. Disk bars turn yellow at 85% and red at 90% (default low/high watermarks). Refreshes every 15s.</p>`;
+  el.innerHTML = pageHead("Nodes", `<span class="muted small" id="nodes-updated"></span>${refreshControl("nodes")}<button id="nodes-refresh">↻ Refresh</button>`) +
+    `<div id="nodes-table"></div><p class="muted small">Roles: c cold · d data · h hot · i ingest · l ml · m master · r remote client · s content · t transform · w warm. Disk bars turn yellow at 85% and red at 90% (default low/high watermarks).</p>`;
   $("#nodes-refresh").onclick = draw;
   await draw();
-  every(15000, () => draw().catch(() => {}));
+  startAutoRefresh("nodes", draw);
 }
 
 function roleNames(r) {
@@ -631,7 +806,7 @@ async function renderMappings(el, query) {
 // ---------------------------------------------------------------- shards
 
 async function renderShards(el) {
-  el.innerHTML = pageHead("Shards", `<button id="sh-refresh">↻ Refresh</button>`) + `
+  el.innerHTML = pageHead("Shards", `<span class="muted small" id="sh-updated"></span>${refreshControl("shards")}<button id="sh-refresh">↻ Refresh</button>`) + `
     <div class="toolbar">
       <input type="search" id="sh-filter" placeholder="Filter indices…">
       <label class="check"><input type="checkbox" id="sh-hidden"> show hidden indices</label>
@@ -676,15 +851,34 @@ async function renderShards(el) {
     nodes.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     shards.forEach((s) => (s.shard = Number(s.shard)));
     draw();
+    $("#sh-updated").textContent = "updated " + new Date().toLocaleTimeString();
   };
   $("#sh-filter").oninput = draw;
   $("#sh-hidden").onchange = draw;
   $("#sh-problems").onchange = draw;
   $("#sh-refresh").onclick = load;
   await load();
+  startAutoRefresh("shards", load);
 }
 
 // ---------------------------------------------------------------- tasks (top-like)
+
+// Task types, by Elasticsearch action name. The first matching rule wins.
+const TASK_TYPES = [
+  ["reindex", "Reindex / by-query", /reindex|byquery/],
+  ["search", "Search & reads", /^indices:data\/read\//],
+  ["write", "Bulk & writes", /^indices:data\/write\//],
+  ["snapshot", "Snapshot / restore", /^cluster:admin\/(snapshot|restore)|^internal:cluster\/snapshot/],
+  ["recovery", "Recovery & replication", /recovery|^internal:index\/shard|^indices:admin\/seq_no|ccr/],
+  ["indexadmin", "Index admin (merge, refresh, flush…)", /^indices:admin\//],
+  ["clusteradmin", "Cluster admin", /^cluster:admin\/|^internal:cluster\//],
+  ["monitor", "Monitoring", /^(cluster|indices):monitor\//],
+];
+const taskType = (action) => (TASK_TYPES.find(([, , re]) => re.test(action)) || ["other"])[0];
+const taskTypeLabel = (k) => (TASK_TYPES.find(([id]) => id === k) || [k, "Other"])[1];
+// "indices:data/write/bulk[s][p]" -> "indices:data/write/bulk", so one choice covers the shard-level children.
+const baseAction = (a) => a.replace(/\[.*$/, "");
+const globRe = (g) => new RegExp("^" + g.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$", "i");
 
 const tasksUI = {
   collapsed: new Set(),   // task ids the user collapsed
@@ -694,6 +888,8 @@ const tasksUI = {
   paused: false,
   hideMonitor: true,
   filter: "",
+  type: "",               // a TASK_TYPES id, "other" or "" for all
+  action: "",             // a base action name or "" for all
   sort: { key: "running", dir: -1 },
 };
 
@@ -713,8 +909,11 @@ async function renderTasks(el) {
       <div>
         <div class="toolbar">
           <div class="seg"><button data-mode="tree">Tree</button><button data-mode="flat">Flat</button></div>
-          <input type="search" id="t-filter" placeholder="Filter action, description, node, task id…" value="${esc(ui.filter)}">
+          <select id="t-type" title="Task type" style="max-width:230px"></select>
+          <select id="t-action" title="Action" style="max-width:240px"></select>
+          <input type="search" id="t-filter" placeholder="Text, or a glob like *byquery*" value="${esc(ui.filter)}">
           <label class="check"><input type="checkbox" id="t-hidemon" ${ui.hideMonitor ? "checked" : ""}> hide monitoring tasks</label>
+          <button class="sm" id="t-clear" title="Clear all filters">Clear</button>
           <span class="spacer"></span>
           <button class="sm" id="t-expand">Expand all</button><button class="sm" id="t-collapse">Collapse all</button>
         </div>
@@ -727,10 +926,36 @@ async function renderTasks(el) {
   const allTasks = () => { const out = []; const walk = (ts) => ts.forEach((t) => { out.push(t); walk(t.children || []); }); walk(data?.roots || []); return out; };
 
   const matches = (t) => {
-    if (ui.hideMonitor && t.action.startsWith("cluster:monitor/")) return false;
+    const type = taskType(t.action);
+    // Choosing the Monitoring type overrides "hide monitoring tasks".
+    if (ui.hideMonitor && type === "monitor" && ui.type !== "monitor") return false;
+    if (ui.type && type !== ui.type) return false;
+    if (ui.action && baseAction(t.action) !== ui.action) return false;
     if (!ui.filter) return true;
+    if (ui.filter.includes("*")) return globRe(ui.filter).test(t.action);
     const f = ui.filter.toLowerCase();
     return [t.action, t.description, t.node_name, t.node, t.id].some((v) => (v || "").toLowerCase().includes(f));
+  };
+
+  // Fill the Type and Action dropdowns from the tasks in the latest refresh, with counts.
+  // A selected type or action that has no tasks right now stays listed (with 0) so the filter survives refreshes.
+  const drawFilters = () => {
+    const all = allTasks();
+    const typeCount = {}, actCount = {};
+    all.forEach((t) => {
+      const ty = taskType(t.action), ba = baseAction(t.action);
+      typeCount[ty] = (typeCount[ty] || 0) + 1;
+      if (!ui.type || ui.type === ty) actCount[ba] = (actCount[ba] || 0) + 1;
+    });
+    const types = [...TASK_TYPES.map(([id]) => id), "other"].filter((k) => typeCount[k] || k === ui.type);
+    $("#t-type").innerHTML = `<option value="">All types (${all.length})</option>` +
+      types.map((k) => `<option value="${k}" ${k === ui.type ? "selected" : ""}>${esc(taskTypeLabel(k))} (${typeCount[k] || 0})</option>`).join("");
+    if (ui.action && !(ui.action in actCount)) actCount[ui.action] = 0;
+    const acts = Object.keys(actCount).sort();
+    $("#t-action").innerHTML = `<option value="">All actions${ui.type ? " of this type" : ""}</option>` +
+      acts.map((a) => `<option value="${esc(a)}" ${a === ui.action ? "selected" : ""}>${esc(a)} (${actCount[a]})</option>`).join("");
+    $("#t-hidemon").disabled = ui.type === "monitor";
+    $("#t-clear").disabled = !ui.type && !ui.action && !ui.filter;
   };
 
   // In tree mode keep a task if it or any descendant matches.
@@ -748,7 +973,7 @@ async function renderTasks(el) {
     const isCollapsed = ui.collapsed.has(t.id);
     const indent = ui.mode === "tree" ? `<span class="indent" style="width:${depth * 18}px"></span>` : "";
     const toggle = ui.mode === "tree" ? `<span class="toggle" data-toggle="${esc(t.id)}">${hasKids ? (isCollapsed ? "▸" : "▾") : "·"}</span>` : "";
-    const ro = readOnly() ? "disabled" : "";
+    const ro = canCancel() ? "" : "disabled";
     let html = `<tr class="task-row ${t.cancelled ? "cancelled" : ""}" data-row="${esc(t.id)}" style="${ui.mode === "tree" && t._match === false ? "opacity:.55" : ""}">
       <td class="tree-cell">${indent}${toggle}<span class="task-action">${esc(t.action)}</span>
         ${hasKids ? `<span class="badge" title="direct children / all descendants">${kids.length}${t.descendants > kids.length ? "/" + t.descendants : ""}</span>` : ""}
@@ -794,7 +1019,7 @@ async function renderTasks(el) {
     $("#t-table").innerHTML = `<div class="table-wrap"><table><thead><tr>
         ${sortTh("action", ui.mode === "tree" ? "Task tree (parent → child)" : "Action")}${sortTh("node", "Node")}${sortTh("running", "Running", "num")}${sortTh("start", "Started")}
         <th>Description</th><th>#</th><th></th></tr></thead>
-      <tbody>${list.length ? list.map((t) => row(t, 0)).join("") : `<tr><td colspan="7" class="empty">No tasks match</td></tr>`}</tbody></table></div>`;
+      <tbody>${list.length ? list.map((t) => row(t, 0)).join("") : `<tr><td colspan="7" class="empty">No tasks match${ui.type || ui.action || ui.filter ? " the current filters" : ""}</td></tr>`}</tbody></table></div>`;
     $$("[data-tsort]").forEach((th) => (th.onclick = () => {
       const k = th.dataset.tsort;
       ui.sort = { key: k, dir: ui.sort.key === k ? -ui.sort.dir : k === "running" ? -1 : 1 };
@@ -830,8 +1055,8 @@ async function renderTasks(el) {
     $("#t-actions").innerHTML = `<table class="actions-table"><thead><tr><th>Action</th><th class="num">#</th><th class="num">Max</th></tr></thead><tbody>
       ${s.by_action.slice(0, 18).map((a) => `<tr style="cursor:pointer" data-af="${esc(a.action)}"><td class="mono small trunc" style="max-width:230px" title="${esc(a.action)}">${esc(a.action)}</td>
         <td class="num">${a.count}</td><td class="num small ${ageCls(a.max_nanos)}">${fmtNanos(a.max_nanos)}</td></tr>`).join("")}
-      </tbody></table><p class="muted small">Click an action to filter.</p>`;
-    $$("[data-af]").forEach((tr) => (tr.onclick = () => { ui.filter = tr.dataset.af; $("#t-filter").value = ui.filter; if (ui.filter.startsWith("cluster:monitor")) { ui.hideMonitor = false; $("#t-hidemon").checked = false; } drawTable(); }));
+      </tbody></table><p class="muted small">Click an action to filter by it.</p>`;
+    $$("[data-af]").forEach((tr) => (tr.onclick = () => { ui.type = taskType(tr.dataset.af); ui.action = baseAction(tr.dataset.af); drawFilters(); drawTable(); }));
     $("#t-updated").textContent = `updated ${fmtClock(data.fetched_at)} (${data.took_ms} ms)`;
   };
 
@@ -843,6 +1068,7 @@ async function renderTasks(el) {
       if (!r.ok) throw new ApiError(r.status, r.data);
       data = r.data;
       drawSummary();
+      drawFilters();
       drawTable();
     } catch (e) {
       toast("Tasks: " + e.message, true);
@@ -871,6 +1097,10 @@ async function renderTasks(el) {
   $("#t-refresh").onclick = load;
   $("#t-filter").oninput = (e) => { ui.filter = e.target.value.trim(); drawTable(); };
   $("#t-hidemon").onchange = (e) => { ui.hideMonitor = e.target.checked; drawTable(); };
+  $("#t-type").onchange = (e) => { ui.type = e.target.value; ui.action = ""; drawFilters(); drawTable(); };
+  $("#t-action").onchange = (e) => { ui.action = e.target.value; drawFilters(); drawTable(); };
+  $("#t-filter").addEventListener("input", () => { $("#t-clear").disabled = !ui.type && !ui.action && !ui.filter; });
+  $("#t-clear").onclick = () => { ui.type = ""; ui.action = ""; ui.filter = ""; $("#t-filter").value = ""; drawFilters(); drawTable(); };
   $$("[data-mode]").forEach((b) => (b.onclick = () => { ui.mode = b.dataset.mode; drawTable(); }));
   $("#t-expand").onclick = () => { ui.collapsed.clear(); drawTable(); };
   $("#t-collapse").onclick = () => { allTasks().forEach((t) => t.children?.length && ui.collapsed.add(t.id)); drawTable(); };
@@ -953,35 +1183,130 @@ const EXAMPLES = [
 function loadHistory() { try { return JSON.parse(localStorage.getItem("esadmin.history") || "[]"); } catch (_) { return []; } }
 function saveHistory(h) { try { localStorage.setItem("esadmin.history", JSON.stringify(h.slice(0, 30))); } catch (_) { /* ignore */ } }
 
+// Console tabs: each tab keeps its own method, path and body (saved in
+// localStorage) and its last response (kept in memory for this page load).
+const TABS_KEY = "esadmin.consoleTabs";
+const MAX_TABS = 20;
+const tabResponses = new Map(); // tab id -> { status, ms, data }
+let tabSeq = 0;
+
+function newTab(n, m = "GET", p = "_cluster/health", b = "") {
+  return { id: `t${Date.now().toString(36)}${(tabSeq++).toString(36)}`, name: `Tab ${n}`, m, p, b };
+}
+function loadTabs() {
+  try {
+    const t = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
+    if (t && Array.isArray(t.tabs) && t.tabs.length) {
+      if (!t.tabs.some((x) => x.id === t.active)) t.active = t.tabs[0].id;
+      return t;
+    }
+  } catch (_) { /* fall through */ }
+  const first = newTab(1);
+  return { active: first.id, next: 2, tabs: [first] };
+}
+function saveTabs(t) { try { localStorage.setItem(TABS_KEY, JSON.stringify(t)); } catch (_) { /* ignore */ } }
+
 async function renderConsole(el) {
   el.innerHTML = pageHead("REST console", `<select id="c-ex" style="max-width:280px"><option value="">Examples…</option>${EXAMPLES.map((e, i) => `<option value="${i}">${e[0]} ${esc(e[1])}</option>`).join("")}</select>`) + `
+    <div class="tabs" id="c-tabs" role="tablist"></div>
     <div class="console-row">
       <select id="c-method">${["GET", "POST", "PUT", "DELETE", "HEAD"].map((m) => `<option>${m}</option>`).join("")}</select>
-      <input type="text" id="c-path" value="_cluster/health" spellcheck="false">
+      <input type="text" id="c-path" spellcheck="false">
       <button class="primary" id="c-send">Send ⌘↵</button>
     </div>
     <div class="split">
       <div>
         <div class="status-line muted">Request body</div>
         <textarea id="c-body" rows="18" spellcheck="false" placeholder="{ }"></textarea>
-        <div class="history"><div class="muted small" style="cursor:default">History</div><div id="c-hist"></div></div>
+        <div class="history"><div class="muted small" style="cursor:default">History (click to load into this tab)</div><div id="c-hist"></div></div>
       </div>
       <div><div class="status-line" id="c-status"><span class="muted">Response</span></div><pre class="json" id="c-out"></pre></div>
     </div>
-    ${readOnly() ? `<p class="muted small">This cluster is read-only: only GET/HEAD and search-type POSTs are allowed.</p>` : ""}`;
+    <p class="muted small">Double-click a tab to rename it. Tabs are saved in this browser.</p>
+    ${state.cluster?.read_only ? `<p class="muted small">This cluster is read-only: only GET/HEAD and search-type POSTs are allowed.</p>`
+      : role() !== "admin" ? `<p class="muted small">Your role (${esc(role())}) allows only GET/HEAD and search-type POSTs${role() === "operator" ? ", plus _refresh, _flush, _cache/clear and _cluster/reroute?retry_failed=true" : ""}.</p>` : ""}`;
+
+  const T = loadTabs();
+  T.next = T.next || T.tabs.length + 1;
+  const cur = () => T.tabs.find((x) => x.id === T.active);
+
+  const drawResponse = () => {
+    const r = tabResponses.get(T.active);
+    if (!r) { $("#c-status").innerHTML = `<span class="muted">Response</span>`; $("#c-out").innerHTML = ""; return; }
+    const cls = r.status < 300 ? "green" : r.status < 500 ? "yellow" : "red";
+    $("#c-status").innerHTML = `<span class="pill ${cls}">${r.status}</span><span class="muted">${r.ms.toFixed(0)} ms</span>`;
+    $("#c-out").innerHTML = r.data === null ? "" : jsonHTML(r.data);
+  };
+  const drawEditor = () => { const t = cur(); $("#c-method").value = t.m; $("#c-path").value = t.p; $("#c-body").value = t.b; };
+  const drawTabs = () => {
+    $("#c-tabs").innerHTML = T.tabs.map((t) => `
+      <div class="tab ${t.id === T.active ? "active" : ""}" data-tab="${t.id}" role="tab" aria-selected="${t.id === T.active}" title="${esc(t.m + " " + t.p)}">
+        <span class="method ${t.m}">${t.m}</span><span class="tab-name">${esc(t.name)}</span>
+        <button class="tab-close" data-close="${t.id}" title="Close tab" aria-label="Close ${esc(t.name)}">×</button>
+      </div>`).join("") +
+      `<button class="tab-add" id="c-add" title="New tab" ${T.tabs.length >= MAX_TABS ? "disabled" : ""}>+</button>`;
+    $$("[data-tab]").forEach((d) => {
+      // Clicking the active tab does nothing, so a double-click can rename it.
+      d.onclick = (e) => { if (d.dataset.tab !== T.active && !e.target.closest("[data-close]")) select(d.dataset.tab); };
+      d.ondblclick = () => rename(d);
+    });
+    $$("[data-close]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); closeTab(b.dataset.close); }));
+    $("#c-add").onclick = () => add();
+  };
+  const select = (id) => { T.active = id; saveTabs(T); drawTabs(); drawEditor(); drawResponse(); };
+  const add = () => {
+    if (T.tabs.length >= MAX_TABS) return;
+    const t = newTab(T.next++);
+    T.tabs.push(t);
+    select(t.id);
+    $("#c-path").focus();
+  };
+  const closeTab = (id) => {
+    const i = T.tabs.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    tabResponses.set(id, undefined);
+    T.tabs.splice(i, 1);
+    if (!T.tabs.length) { T.tabs.push(newTab(1)); T.next = 2; }
+    if (T.active === id || !cur()) T.active = T.tabs[Math.min(i, T.tabs.length - 1)].id;
+    select(T.active);
+  };
+  const rename = (d) => {
+    const t = T.tabs.find((x) => x.id === d.dataset.tab);
+    const span = $(".tab-name", d);
+    if (!t || !span) return;
+    const inp = document.createElement("input");
+    inp.className = "tab-rename"; inp.value = t.name; inp.maxLength = 40;
+    span.replaceWith(inp); inp.focus(); inp.select();
+    let done = false;
+    const finish = (keep) => { if (done) return; done = true; if (keep && inp.value.trim()) t.name = inp.value.trim(); saveTabs(T); drawTabs(); };
+    inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); e.stopPropagation(); };
+    inp.onblur = () => finish(true);
+  };
+  // Keep the active tab in sync with what is typed.
+  const sync = () => {
+    const t = cur();
+    t.m = $("#c-method").value; t.p = $("#c-path").value; t.b = $("#c-body").value;
+    saveTabs(T);
+    const m = $(`[data-tab="${t.id}"] .method`);
+    if (m) { m.className = `method ${t.m}`; m.textContent = t.m; }
+  };
+  ["#c-path", "#c-body"].forEach((s) => $(s).addEventListener("input", sync));
+  $("#c-method").addEventListener("change", sync);
+
   const drawHist = () => {
     $("#c-hist").innerHTML = loadHistory().map((h, i) => `<div data-h="${i}"><span class="method ${h.m}">${h.m}</span>${esc(h.p)}</div>`).join("") || `<div class="muted small">empty</div>`;
     $$("[data-h]").forEach((d) => (d.onclick = () => { const h = loadHistory()[d.dataset.h]; set(h.m, h.p, h.b); }));
   };
-  const set = (m, p, b = "") => { $("#c-method").value = m; $("#c-path").value = p; $("#c-body").value = b; };
+  const set = (m, p, b = "") => { $("#c-method").value = m; $("#c-path").value = p; $("#c-body").value = b; sync(); };
   const send = async () => {
+    const id = T.active;
     const m = $("#c-method").value, p = $("#c-path").value.trim().replace(/^\//, ""), b = $("#c-body").value.trim();
     if (b && m !== "GET") { try { JSON.parse(b); } catch (e) { if (!/_bulk|_msearch/.test(p)) { toast("Body is not valid JSON: " + e.message, true); return; } } }
     $("#c-status").innerHTML = `<span class="muted">Sending…</span>`;
     const r = await raw(m, `/api/clusters/${encodeURIComponent(state.cluster.name)}/es/${p}`, b || undefined);
-    const cls = r.status < 300 ? "green" : r.status < 500 ? "yellow" : "red";
-    $("#c-status").innerHTML = `<span class="pill ${cls}">${r.status}</span><span class="muted">${r.ms.toFixed(0)} ms</span>`;
-    $("#c-out").innerHTML = r.data === null ? "" : jsonHTML(r.data);
+    if (!T.tabs.some((x) => x.id === id)) return; // tab was closed while waiting
+    tabResponses.set(id, { status: r.status, ms: r.ms, data: r.data });
+    if (T.active === id) drawResponse();
     const h = loadHistory().filter((x) => !(x.m === m && x.p === p && x.b === b));
     h.unshift({ m, p, b });
     saveHistory(h);
@@ -991,8 +1316,12 @@ async function renderConsole(el) {
   $("#c-ex").onchange = (e) => { const x = EXAMPLES[e.target.value]; if (x) set(...x); e.target.value = ""; };
   $("#c-path").onkeydown = (e) => { if (e.key === "Enter") send(); };
   $("#c-body").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
-  drawHist();
-  await send();
+
+  saveTabs(T);
+  drawTabs(); drawEditor(); drawHist(); drawResponse();
+  // Run a read-only request on first view so the tab isn't empty; never replay writes.
+  const t = cur();
+  if (!tabResponses.get(t.id) && (t.m === "GET" || t.m === "HEAD")) await send();
 }
 
 // ---------------------------------------------------------------- snapshots
@@ -1067,6 +1396,73 @@ async function restoreSnapshot(repo, s) {
   });
 }
 
+// ---------------------------------------------------------------- cluster settings
+
+const settingsUI = { filter: "", defaults: false, source: "" };
+
+async function renderSettings(el) {
+  const ui = settingsUI;
+  el.innerHTML = pageHead("Cluster settings", `<button id="cs-raw">Raw JSON</button><button id="cs-reload">↻ Reload</button>`) + `
+    <div class="grid" id="cs-cards"></div>
+    <div class="toolbar">
+      <input type="search" id="cs-filter" style="flex:1" placeholder="Filter settings by name or value, e.g. watermark or allocation" value="${esc(ui.filter)}">
+      <select id="cs-source">
+        <option value="">All sources</option>
+        <option value="transient" ${ui.source === "transient" ? "selected" : ""}>Transient only</option>
+        <option value="persistent" ${ui.source === "persistent" ? "selected" : ""}>Persistent only</option>
+        <option value="default" ${ui.source === "default" ? "selected" : ""}>Defaults only</option>
+      </select>
+      <label class="check"><input type="checkbox" id="cs-defaults" ${ui.defaults ? "checked" : ""}> include defaults</label>
+    </div>
+    <div id="cs-table"></div>
+    <p class="muted small">Effective value wins in this order: transient, then persistent, then the default. Transient settings are lost on a full cluster restart.
+      Settings from <code>elasticsearch.yml</code> on each node are not part of this API; see the Nodes page for per-node details.</p>`;
+
+  let raw0 = null, rows = [];
+  const load = async () => {
+    $("#cs-table").innerHTML = `<div class="loading">Loading…</div>`;
+    raw0 = await get(`_cluster/settings?flat_settings=true${ui.defaults ? "&include_defaults=true" : ""}`);
+    const p = raw0.persistent || {}, t = raw0.transient || {}, d = raw0.defaults || {};
+    const keys = [...new Set([...Object.keys(t), ...Object.keys(p), ...Object.keys(d)])];
+    const show = (v) => (typeof v === "string" ? v : JSON.stringify(v));
+    rows = keys.map((k) => {
+      const source = k in t ? "transient" : k in p ? "persistent" : "default";
+      const value = k in t ? t[k] : k in p ? p[k] : d[k];
+      // What the winning value hides, e.g. a transient that overrides a persistent value.
+      const hidden = [];
+      if (source === "transient" && k in p) hidden.push(["persistent", p[k]]);
+      if (source !== "default" && k in d) hidden.push(["default", d[k]]);
+      return { key: k, value: show(value), source, hidden: hidden.map(([s, v]) => [s, show(v)]) };
+    });
+    $("#cs-cards").innerHTML = `
+      <div class="card"><div class="label">Transient</div><div class="value">${fmtNum(Object.keys(t).length)}</div><div class="sub">lost on full restart</div></div>
+      <div class="card"><div class="label">Persistent</div><div class="value">${fmtNum(Object.keys(p).length)}</div><div class="sub">survive restarts</div></div>
+      <div class="card"><div class="label">Overridden</div><div class="value">${fmtNum(rows.filter((r) => r.source === "transient" && r.hidden.some(([s]) => s === "persistent")).length)}</div><div class="sub">transient hiding a persistent value</div></div>
+      <div class="card"><div class="label">Defaults</div><div class="value">${ui.defaults ? fmtNum(Object.keys(d).length) : "–"}</div><div class="sub">${ui.defaults ? "shown" : "tick “include defaults”"}</div></div>`;
+    draw();
+  };
+  const pill = { transient: "yellow", persistent: "green", default: "" };
+  const draw = () => {
+    const f = ui.filter.toLowerCase();
+    const list = rows.filter((r) => (!ui.source || r.source === ui.source) && (!f || r.key.toLowerCase().includes(f) || r.value.toLowerCase().includes(f)));
+    renderTable($("#cs-table"), [
+      { key: "key", label: "Setting", html: (r) => `<span class="mono small">${esc(r.key)}</span>` },
+      { key: "value", label: "Value", html: (r) => `<span class="mono small"><b>${esc(r.value)}</b></span>${r.hidden.map(([s, v]) => `<div class="muted small">${s}: <span class="mono">${esc(v)}</span></div>`).join("")}` },
+      { key: "source", label: "Source", html: (r) => `<span class="pill ${pill[r.source]}">${r.source}</span>` },
+    ], list, { sortKey: "key", empty: rows.length ? "No settings match the filter" : "No settings have been set on this cluster" });
+  };
+
+  $("#cs-filter").oninput = (e) => { ui.filter = e.target.value.trim(); draw(); };
+  $("#cs-source").onchange = (e) => {
+    ui.source = e.target.value;
+    if (ui.source === "default" && !ui.defaults) { ui.defaults = true; $("#cs-defaults").checked = true; load(); } else draw();
+  };
+  $("#cs-defaults").onchange = (e) => { ui.defaults = e.target.checked; if (!ui.defaults && ui.source === "default") { ui.source = ""; $("#cs-source").value = ""; } load(); };
+  $("#cs-reload").onclick = load;
+  $("#cs-raw").onclick = () => showJSON("_cluster/settings", raw0);
+  await load();
+}
+
 // ---------------------------------------------------------------- boot
 
 const PAGES = {
@@ -1079,11 +1475,14 @@ const PAGES = {
   console: { title: "REST console", render: renderConsole },
   snapshots: { title: "Snapshots", render: renderSnapshots },
   mappings: { title: "Mappings", render: renderMappings },
+  settings: { title: "Cluster settings", render: renderSettings },
 };
 
 async function boot() {
   const r = await raw("GET", "/api/config");
   state.config = r.data;
+  $("#whoami").onclick = showWhoami;
+  if ($("#app-version")) $("#app-version").textContent = state.config.version ? "v" + state.config.version : "";
   const sel = $("#cluster");
   sel.innerHTML = state.config.clusters.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}${c.description ? " — " + esc(c.description) : ""}</option>`).join("");
   sel.onchange = () => { state.cluster = state.config.clusters.find((c) => c.name === sel.value); go(state.page); };

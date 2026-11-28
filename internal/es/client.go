@@ -33,6 +33,9 @@ type Client struct {
 	observer Observer
 }
 
+// maxResponse caps how much of one Elasticsearch response is read.
+const maxResponse = 64 << 20
+
 // Response is a raw Elasticsearch response.
 type Response struct {
 	Status      int
@@ -41,7 +44,7 @@ type Response struct {
 }
 
 func New(cfg *config.Cluster, obs Observer) (*Client, error) {
-	tlsCfg := &tls.Config{InsecureSkipVerify: cfg.TLS.InsecureSkipVerify} //nolint:gosec // opt-in via config
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.TLS.InsecureSkipVerify} //nolint:gosec // opt-in via config, warned about at startup
 	if cfg.TLS.CAFile != "" {
 		pem, err := os.ReadFile(cfg.TLS.CAFile)
 		if err != nil {
@@ -66,7 +69,14 @@ func New(cfg *config.Cluster, obs Observer) (*Client, error) {
 	if obs == nil {
 		obs = func(string, string, string, int, time.Duration) {}
 	}
-	return &Client{cfg: cfg, http: &http.Client{Transport: tr, Timeout: cfg.Timeout.Duration}, observer: obs}, nil
+	hc := &http.Client{
+		Transport: tr,
+		Timeout:   cfg.Timeout.Duration,
+		// Never follow redirects: Elasticsearch does not send them, and
+		// following one could carry the request somewhere unexpected.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return &Client{cfg: cfg, http: hc, observer: obs}, nil
 }
 
 func (c *Client) Name() string            { return c.cfg.Name }
@@ -115,11 +125,14 @@ func (c *Client) Do(ctx context.Context, method, pathAndQuery string, body []byt
 			}
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		resp.Body.Close()
 		c.observer(c.cfg.Name, method, endpoint, resp.StatusCode, time.Since(t0))
 		if err != nil {
 			return nil, err
+		}
+		if len(data) > maxResponse {
+			return nil, fmt.Errorf("cluster %s: response larger than %d MB, narrow the request (size, filter_path...)", c.cfg.Name, maxResponse>>20)
 		}
 		return &Response{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: data}, nil
 	}

@@ -1,6 +1,6 @@
 
 # Demo config pointing at two mock clusters started by `make demo`.
-listen: ":8088"
+listen: "127.0.0.1:8088"
 tasks:
   refresh_interval: 10s
 metrics:
@@ -8,7 +8,11 @@ metrics:
 clusters:
   - name: prod-logs
     description: Production logging (mock)
-    urls: [http://localhost:9200]
+    urls: [https://localhost:9200]
+    username: elastic          # a dedicated account, see SETUP.md
+    password: elastic 
+    tls:
+      insecure_skip_verify: true
   # - name: staging
   #   description: Staging (mock, read-only)
   #   urls: [http://localhost:9202]

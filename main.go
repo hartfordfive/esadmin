@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -84,6 +85,13 @@ func run(args []string) int {
 	if *listen != "" {
 		cfg.Listen = *listen
 	}
+	if err := cfg.CheckExposure(); err != nil {
+		slog.Error("unsafe listen address", "err", err)
+		return 1
+	}
+	if !cfg.AuthEnabled() {
+		slog.Warn("no auth: configured, so anyone who can open the UI has full admin rights on every cluster", "listen", cfg.Listen)
+	}
 
 	clients := map[string]*es.Client{}
 	var list []*es.Client
@@ -106,10 +114,21 @@ func run(args []string) int {
 		go poller.Run(ctx)
 	}
 
+	server.Version = Version
+	// Writes may wait for the slowest cluster call, so allow its timeout plus a margin.
+	slowest := 30 * time.Second
+	for _, c := range cfg.Clusters {
+		slowest = max(slowest, c.Timeout.Duration)
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           server.New(cfg, clients, poller, web.Static()).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      slowest + 30*time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	go func() {
 		<-ctx.Done()
@@ -124,8 +143,20 @@ func run(args []string) int {
 		slog.Error("cannot listen; is another program using this port? change `listen` in the config", "addr", cfg.Listen, "err", err)
 		return 1
 	}
-	slog.Info("esadmin listening", "addr", ln.Addr().String(), "clusters", len(list), "version", Version, "commit", buildInfo().Commit)
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	scheme := "http"
+	if cfg.Server.TLSCertFile != "" {
+		scheme = "https"
+	}
+	slog.Info("esadmin listening", "addr", ln.Addr().String(), "scheme", scheme, "auth", cfg.AuthEnabled(), "clusters", len(list), "version", Version, "commit", buildInfo().Commit)
+	if scheme == "http" && cfg.AuthEnabled() && !config.IsLoopback(cfg.Listen) {
+		slog.Warn("logins are sent over plain HTTP: set server.tls_cert_file/tls_key_file or put esadmin behind an HTTPS proxy")
+	}
+	if scheme == "https" {
+		err = srv.ServeTLS(ln, cfg.Server.TLSCertFile, cfg.Server.TLSKeyFile)
+	} else {
+		err = srv.Serve(ln)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("server", "err", err)
 		return 1
 	}

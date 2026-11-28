@@ -19,7 +19,18 @@ const shots = [
   { name: "08-task-detail", hash: `#/${C}/tasks`, act: async (p) => { await p.click('[data-mode="tree"]'); await p.locator("tr.task-row", { hasText: "reindex" }).first().click(); } },
   { name: "09-task-cancel", hash: `#/${C}/tasks`, act: async (p) => { await p.locator("tr.task-row", { hasText: "reindex" }).first().click(); await p.locator("tr.task-row", { hasText: "reindex" }).first().locator("[data-cancel]").click(); await p.waitForSelector("#modal:not([hidden])"); }, viewportOnly: true },
   { name: "10-search", hash: `#/${C}/search?index=logs-app&q=level:error` },
-  { name: "11-console", hash: `#/${C}/console`, act: async (p) => { await p.selectOption("#c-method", "GET"); await p.fill("#c-path", "_cat/allocation?v&format=json&bytes=b"); await p.click("#c-send"); await p.waitForTimeout(400); } },
+  { name: "11-console", hash: `#/${C}/console`, act: async (p) => {
+    // Four named tabs, ending on the allocation one.
+    const tab = async (name, method, url, body) => {
+      await p.selectOption("#c-method", method); await p.fill("#c-path", url); if (body) await p.fill("#c-body", body);
+      await p.click("#c-send"); await p.waitForTimeout(300);
+      await p.dblclick(".tab.active .tab-name"); await p.fill(".tab-rename", name); await p.press(".tab-rename", "Enter");
+    };
+    await tab("Health", "GET", "_cluster/health");
+    await p.click("#c-add"); await tab("Biggest indices", "GET", "_cat/indices?v&s=store.size:desc");
+    await p.click("#c-add"); await tab("Search orders", "POST", "_search", '{\n  "size": 5,\n  "query": { "match_all": {} }\n}');
+    await p.click("#c-add"); await tab("Disk allocation", "GET", "_cat/allocation?v&format=json&bytes=b");
+  } },
   { name: "12-snapshots", hash: `#/${C}/snapshots?repo=s3-backups` },
   { name: "13-readonly-cluster", hash: `#/staging/indices` },
   // /metrics is plain text; show the esadmin-specific series (histogram buckets left out).
@@ -30,6 +41,12 @@ const shots = [
     } },
   { name: "15-mappings-index", hash: `#/${C}/mappings?index=orders` },
   { name: "16-mappings-pattern-conflicts", hash: `#/${C}/mappings?index=logs-app-*` },
+  { name: "17-cluster-settings", hash: `#/${C}/settings` },
+  { name: "18-tasks-type-filter", hash: `#/${C}/tasks`, act: async (p) => { await p.click('[data-mode="tree"]'); await p.selectOption("#t-type", "write"); } },
+  // Click the user in the top-right corner: account, roles, mappings, privileges.
+  { name: "19-whoami", hash: `#/${C}/overview`, viewportOnly: true, act: async (p) => {
+      await p.click("#whoami"); await p.waitForSelector("#who-roles details"); await p.waitForSelector("#who-feat table");
+    } },
 ];
 
 (async () => {
@@ -38,8 +55,13 @@ const shots = [
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  // "Failed to load resource" is the browser noting a 4xx/5xx answer, which
+  // some pages expect (e.g. _security/_authenticate on a cluster without security).
+  page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && errors.push(m.text()));
+  // ONLY=11-console node scripts/screenshots.js  -> capture just the matching shots
+  const only = process.env.ONLY;
   for (const s of shots) {
+    if (only && !s.name.includes(only)) continue;
     await page.goto(s.url || `${base}/${s.hash}`);
     await page.waitForLoadState("networkidle");
     if (!s.url) await page.waitForFunction(() => !document.querySelector("#main .loading") || document.querySelector("#main table"));

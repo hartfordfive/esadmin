@@ -3,17 +3,45 @@
 # Any ${VAR} is expanded from the environment, so secrets can stay out of
 # this file:  ES_PROD_PASSWORD=... esadmin run -c config.yaml
 
-listen: ":8080"
+# Default 127.0.0.1:8080 (this machine only). Listening on any other
+# address (":8080", "0.0.0.0:8080") requires the auth: block below.
+listen: "127.0.0.1:8080"
 
-# Optional: protect the UI and API with HTTP basic auth.
-# /metrics and /healthz stay open so Prometheus and probes keep working.
+# esadmin login (HTTP basic auth), one entry per person. Roles:
+#   viewer   - look and search only
+#   operator - viewer + cancel tasks, refresh/flush/clear cache, retry failed shards
+#   admin    - everything the cluster's Elasticsearch account allows
+# Passwords need 12+ characters. See SETUP.md for matching ES roles.
+# /healthz always stays open; /metrics too unless protect_metrics is true.
 # auth:
-#   username: admin
-#   password: ${ESADMIN_PASSWORD}
+#   users:
+#     - username: carol
+#       password_file: /etc/esadmin/users/carol   # one line; or password: ${CAROL_PASSWORD}
+#       role: admin
+#     - username: alice
+#       password: ${ALICE_PASSWORD}
+#       role: operator
+#   protect_metrics: false
+
+# Only if a reverse proxy in front of esadmin already logs people in:
+# insecure_allow_no_auth: true
+
+# server:
+#   tls_cert_file: /etc/esadmin/tls.crt     # serve HTTPS directly
+#   tls_key_file: /etc/esadmin/tls.key
+#   allowed_hosts: [esadmin.example.com]    # Host names browsers use; default: any
+#                                           # (localhost only when listening on 127.0.0.1)
+#   max_body_mb: 10                         # largest request body accepted from the browser
 
 tasks:
   # Default auto-refresh interval of the Tasks page (changeable in the UI).
   refresh_interval: 10s
+
+# Default auto-refresh of the Nodes and Shards pages (changeable in the UI).
+# Allowed: off, 5s, 10s, 30s, 60s, 5m. Default: off.
+refresh:
+  nodes: off
+  shards: off
 
 metrics:
   enabled: true
@@ -32,8 +60,8 @@ clusters:
     urls:
       - https://es-prod-1.example.com:9200
       - https://es-prod-2.example.com:9200   # tried in turn; failover on connection errors
-    username: esadmin
-    password: ${ES_PROD_PASSWORD}
+    username: esadmin_support          # a dedicated account, see SETUP.md
+    password: ${ES_PROD_PASSWORD}      # or password_file: /etc/esadmin/prod.password
     tls:
       ca_file: /etc/esadmin/prod-ca.pem
     timeout: 30s
@@ -41,10 +69,10 @@ clusters:
   - name: analytics
     description: Analytics (read-only for safety)
     urls: [https://es-analytics.example.com:9200]
-    api_key: ${ES_ANALYTICS_API_KEY}   # base64 "id:key", as returned by the create API key API
+    api_key: ${ES_ANALYTICS_API_KEY}   # base64 "id:key" ("encoded" from the create API key API); or api_key_file:
     read_only: true                    # blocks deletes, closes, task cancel, PUT/DELETE in the console
 
   - name: local
     urls: [http://localhost:9200]
     tls:
-      insecure_skip_verify: true
+      insecure_skip_verify: true   # labs only: no certificate check (esadmin logs a warning)

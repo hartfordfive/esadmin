@@ -4,8 +4,8 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -39,6 +39,9 @@ type nodeNames struct {
 	names map[string]string
 }
 
+// Version is shown in the UI next to the GitHub link. main sets it at startup.
+var Version = "dev"
+
 func New(cfg *config.Config, clients map[string]*es.Client, poller *metrics.Poller, static fs.FS) *Server {
 	return &Server{cfg: cfg, clients: clients, poller: poller, static: static, names: map[string]nodeNames{}}
 }
@@ -59,7 +62,7 @@ func (s *Server) Handler() http.Handler {
 		http.ServeFileFS(w, r, s.static, "index.html")
 	})
 
-	return s.instrument(s.auth(mux))
+	return s.instrument(s.guard(s.auth(mux)))
 }
 
 // ---- middleware ----
@@ -87,28 +90,6 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) auth(next http.Handler) http.Handler {
-	a := s.cfg.Auth
-	if a == nil || a.Username == "" {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Prometheus and liveness probes stay unauthenticated.
-		if r.URL.Path == "/metrics" || r.URL.Path == "/healthz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		u, p, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(a.Username)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(p), []byte(a.Password)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="esadmin"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // ---- helpers ----
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -131,17 +112,30 @@ func (s *Server) client(w http.ResponseWriter, r *http.Request) (*es.Client, boo
 
 // ---- handlers ----
 
-func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	type cl struct {
 		Name        string   `json:"name"`
 		Description string   `json:"description,omitempty"`
 		ReadOnly    bool     `json:"read_only"`
 		Hosts       []string `json:"hosts"`
 	}
+	u := userFrom(r)
 	out := struct {
-		Clusters            []cl    `json:"clusters"`
-		TasksRefreshSeconds float64 `json:"tasks_refresh_seconds"`
-	}{TasksRefreshSeconds: s.cfg.Tasks.RefreshInterval.Seconds()}
+		User                 string  `json:"user,omitempty"`
+		Role                 string  `json:"role"`
+		Version              string  `json:"version"`
+		Clusters             []cl    `json:"clusters"`
+		TasksRefreshSeconds  float64 `json:"tasks_refresh_seconds"`
+		NodesRefreshSeconds  float64 `json:"nodes_refresh_seconds"`
+		ShardsRefreshSeconds float64 `json:"shards_refresh_seconds"`
+	}{
+		User:                 u.Name,
+		Role:                 u.Role,
+		Version:              Version,
+		TasksRefreshSeconds:  s.cfg.Tasks.RefreshInterval.Seconds(),
+		NodesRefreshSeconds:  s.cfg.Refresh.Nodes.Seconds(),
+		ShardsRefreshSeconds: s.cfg.Refresh.Shards.Seconds(),
+	}
 	for _, c := range s.cfg.Clusters {
 		hosts := make([]string, 0, len(c.URLs))
 		for _, u := range c.URLs {
@@ -155,50 +149,51 @@ func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// readOnlySafePOST lists endpoints that use POST but do not change anything.
-var readOnlySafePOST = map[string]bool{
-	"_search": true, "_count": true, "_msearch": true, "_mget": true, "_validate": true,
-	"_explain": true, "_field_caps": true, "_analyze": true, "_sql": true, "_eql": true,
-	"_query": true, "_termvectors": true, "_mtermvectors": true, "_rank_eval": true, "_esql": true,
-}
-
-func allowedReadOnly(method, path string) bool {
-	if method == http.MethodGet || method == http.MethodHead {
-		return true
-	}
-	if method != http.MethodPost {
-		return false
-	}
-	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
-		if readOnlySafePOST[seg] {
-			return true
-		}
-	}
-	return false
-}
-
 // handleProxy forwards /api/clusters/{c}/es/<path>?<query> to Elasticsearch.
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.client(w, r)
 	if !ok {
 		return
 	}
-	path := r.PathValue("path")
-	if c.Config().ReadOnly && !allowedReadOnly(r.Method, path) {
-		writeErr(w, http.StatusForbidden, "cluster "+c.Name()+" is configured read_only")
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete:
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
+	}
+	path := r.PathValue("path")
+	for _, seg := range strings.Split(path, "/") {
+		// No climbing out of a base path such as https://gw/es/ with "..".
+		if seg == "." || seg == ".." || strings.ContainsAny(seg, "\\\x00") {
+			writeErr(w, http.StatusBadRequest, "invalid path")
+			return
+		}
 	}
 	var body []byte
 	if r.Body != nil {
 		var err error
-		body, err = io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.cfg.Server.MaxBodyMB)<<20))
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than server.max_body_mb (%d MB)", s.cfg.Server.MaxBodyMB))
 			return
 		}
 		if len(body) == 0 {
 			body = nil
 		}
+	}
+	u := userFrom(r)
+	if !permitted(u.Role, c.Config().ReadOnly, r.Method, path, r.URL.RawQuery, len(body)) {
+		why := "your role (" + u.Role + ") does not allow this call"
+		if c.Config().ReadOnly {
+			why = "cluster " + c.Name() + " is configured read_only"
+		}
+		slog.Warn("audit: refused", "user", u.Name, "role", u.Role, "cluster", c.Name(), "method", r.Method, "path", path, "remote", clientIP(r))
+		writeErr(w, http.StatusForbidden, why)
+		return
+	}
+	if !isSafeMethod(r.Method) && !allowedReadOnly(r.Method, path) {
+		// Audit trail of every change (never the body, it may hold data or secrets).
+		slog.Info("audit: write", "user", u.Name, "role", u.Role, "cluster", c.Name(), "method", r.Method, "path", path, "query", r.URL.RawQuery, "remote", clientIP(r))
 	}
 	pq := (&url.URL{Path: path}).EscapedPath()
 	if r.URL.RawQuery != "" {
@@ -209,9 +204,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	ct := resp.ContentType
-	if ct == "" {
-		ct = "application/json"
+	// Only ever hand JSON or plain text to the browser, never HTML.
+	ct := "application/json"
+	if strings.HasPrefix(resp.ContentType, "text/plain") {
+		ct = "text/plain; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", ct)
 	w.WriteHeader(resp.Status)
@@ -273,9 +269,14 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if c.Config().ReadOnly {
+	u := userFrom(r)
+	if !canCancelTasks(u.Role, c.Config().ReadOnly) {
 		metrics.TaskCancels.WithLabelValues(c.Name(), "forbidden").Inc()
-		writeErr(w, http.StatusForbidden, "cluster "+c.Name()+" is configured read_only")
+		why := "your role (" + u.Role + ") cannot cancel tasks"
+		if c.Config().ReadOnly {
+			why = "cluster " + c.Name() + " is configured read_only"
+		}
+		writeErr(w, http.StatusForbidden, why)
 		return
 	}
 	id := r.PathValue("id")
@@ -294,7 +295,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		res = "error"
 	}
 	metrics.TaskCancels.WithLabelValues(c.Name(), res).Inc()
-	slog.Info("task cancel", "cluster", c.Name(), "task", id, "status", resp.Status, "remote", r.RemoteAddr)
+	slog.Info("audit: task cancel", "user", u.Name, "role", u.Role, "cluster", c.Name(), "task", id, "status", resp.Status, "remote", clientIP(r))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.Status)
 	w.Write(resp.Body)
